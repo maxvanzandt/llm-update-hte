@@ -1,0 +1,225 @@
+"""Data audit for the Claude v1 -> v2 RouterBench project.
+
+Run from the repo root:  python src/audit.py
+
+Outputs (data/ is git-ignored):
+  data/prompts_full.parquet        all kept prompts with v1/v2 scores
+  data/prompts_for_rep.parquet     prompt_id, group_id, benchmark, prompt (for Quan)
+  data/folds.csv                   prompt_id, split (dev/test), fold (0-4 in dev, -1 in test)
+  results/dev_wins_ties_regressions.csv
+"""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import re
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from huggingface_hub import hf_hub_download
+from sklearn.model_selection import StratifiedGroupKFold
+
+SEED = 260
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "data"
+RESULTS = ROOT / "results"
+HF_REPO = "withmartian/routerbench"
+HF_FILE = "routerbench_0shot.pkl"
+
+
+def section(title: str) -> None:
+    print(f"\n{'=' * 70}\n{title}\n{'=' * 70}")
+
+
+def sha1(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()
+
+
+def clean_prompt(raw: str) -> str:
+    """RouterBench stores prompts as the repr of a list of turns; join them."""
+    s = str(raw).strip()
+    if s.startswith("["):
+        try:
+            turns = ast.literal_eval(s)
+            if isinstance(turns, (list, tuple)):
+                return "\n\n".join(str(t).strip() for t in turns)
+        except (ValueError, SyntaxError):
+            pass
+    return s
+
+
+def normalize(s: str) -> str:
+    return re.sub(r"\s+", " ", s.lower()).strip()
+
+
+def to_benchmark(eval_name: str) -> str:
+    return "mmlu" if eval_name.startswith("mmlu-") else eval_name
+
+
+def find_claude_cols(cols: list[str]) -> tuple[str, str]:
+    score_cols = [c for c in cols if "|" not in c]
+    claude = [c for c in score_cols if "claude" in c.lower() and "instant" not in c.lower()]
+    v1 = [c for c in claude if re.search(r"v1\b", c)]
+    v2 = [c for c in claude if re.search(r"v2\b", c)]
+    assert len(v1) == 1 and len(v2) == 1, f"ambiguous Claude columns: {claude}"
+    return v1[0], v2[0]
+
+
+def main() -> None:
+    DATA.mkdir(exist_ok=True)
+    RESULTS.mkdir(exist_ok=True)
+
+    # ---------------------------------------------------------------- load
+    section("Load")
+    path = hf_hub_download(HF_REPO, HF_FILE, repo_type="dataset", local_dir=DATA)
+    df = pd.read_pickle(path)
+    print(f"{HF_FILE}: {df.shape[0]} rows x {df.shape[1]} cols")
+
+    section("All columns")
+    for c in df.columns:
+        print(" ", c)
+
+    model_cols = [c for c in df.columns
+                  if "|" not in c and c not in {"sample_id", "prompt", "eval_name",
+                                                "oracle_model_to_route_to"}]
+    section("Model score columns")
+    for c in model_cols:
+        print(" ", c)
+
+    V1, V2 = find_claude_cols(list(df.columns))
+    print(f"\nClaude v1 column: {V1!r}   Claude v2 column: {V2!r}   (claude-instant excluded)")
+
+    # ------------------------------------------------- rows with both scores
+    section("Rows with both Claude scores")
+    n0 = len(df)
+    df = df.dropna(subset=[V1, V2]).copy()
+    print(f"kept {len(df)} / {n0}; dropped {n0 - len(df)} with a missing v1 or v2 score")
+
+    df["subtask"] = df["eval_name"]
+    df["benchmark"] = df["eval_name"].map(to_benchmark)
+
+    # ---------------------------------------------- unique score values
+    section("Unique score values per eval_name (v1 ∪ v2)")
+    vals = (df.groupby("subtask")[[V1, V2]]
+              .apply(lambda g: sorted(set(np.unique(g[V1])) | set(np.unique(g[V2])))))
+    binary = vals.map(lambda v: set(v) <= {0.0, 1.0})
+    n_by = df.groupby("subtask").size()
+    with pd.option_context("display.max_rows", None, "display.width", 200,
+                           "display.max_colwidth", 120):
+        out = pd.DataFrame({"n": n_by, "binary": binary,
+                            "values": vals.map(lambda v: [float(x) for x in v])})
+        print(out.sort_values(["binary", "n"], ascending=[True, False]))
+
+    section("Dropped: non-0/1 eval_names")
+    bad = binary[~binary].index
+    for s in bad:
+        print(f"  {s:<30} n={n_by[s]:>6}  values={[float(x) for x in vals[s]]}")
+    print(f"total dropped: {int(n_by[bad].sum())} rows across {len(bad)} eval_names "
+          "(reason: score not in {0, 1})")
+    df = df[df["subtask"].isin(binary[binary].index)].copy()
+    df["y_v1"] = df[V1].astype(int)
+    df["y_v2"] = df[V2].astype(int)
+    print(f"remaining: {len(df)} rows, {df['benchmark'].nunique()} benchmarks "
+          f"({df['subtask'].nunique()} eval_names; mmlu-* collapsed to 'mmlu')")
+
+    # ------------------------------------------------------------ ids
+    section("prompt_id")
+    df["prompt_raw"] = df["prompt"]
+    df["prompt"] = df["prompt_raw"].map(clean_prompt)
+    if "sample_id" in df.columns and df["sample_id"].notna().all() and df["sample_id"].is_unique:
+        df["prompt_id"] = df["sample_id"].astype(str)
+        print("using sample_id (present and unique)")
+    else:
+        df["prompt_id"] = df["prompt"].map(sha1)
+        print("sample_id missing or not unique -> SHA-1 of cleaned prompt")
+    assert df["prompt_id"].is_unique, "prompt_id not unique"
+
+    section("group_id (duplicates by normalized text)")
+    df["group_id"] = df["prompt"].map(lambda s: sha1(normalize(s))[:16])
+    sizes = df.groupby("group_id").size()
+    dup = sizes[sizes > 1]
+    print(f"unique groups: {len(sizes)}")
+    print(f"duplicate groups (size > 1): {len(dup)}, covering {int(dup.sum())} rows; "
+          f"max group size {int(sizes.max())}")
+    if len(dup):
+        dup_rows = df[df["group_id"].isin(dup.index)]
+        cross = dup_rows.groupby("group_id")["benchmark"].nunique()
+        print(f"duplicate groups spanning >1 benchmark: {int((cross > 1).sum())}")
+        print("duplicate rows by benchmark:")
+        print(dup_rows["benchmark"].value_counts().to_string())
+
+    # ----------------------------------------------------------- splits
+    section("Grouped, benchmark-stratified split (seed 260)")
+    df = df.reset_index(drop=True)
+    outer = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
+    _, test_idx = next(outer.split(df, df["benchmark"], df["group_id"]))
+    df["split"] = "dev"
+    df.loc[test_idx, "split"] = "test"
+    df["fold"] = -1
+
+    dev = df[df["split"] == "dev"]
+    inner = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
+    for k, (_, va) in enumerate(inner.split(dev, dev["benchmark"], dev["group_id"])):
+        df.loc[dev.index[va], "fold"] = k
+
+    # sanity: no group crosses split or fold
+    assert df.groupby("group_id")["split"].nunique().max() == 1
+    assert df[df.split == "dev"].groupby("group_id")["fold"].nunique().max() == 1
+
+    print(df["split"].value_counts(normalize=True).round(3).to_string())
+    print("\ndev fold sizes:")
+    print(df[df.split == "dev"]["fold"].value_counts().sort_index().to_string())
+    print("\ntest share by benchmark:")
+    print(df.groupby("benchmark")["split"].apply(lambda s: (s == "test").mean())
+            .round(3).to_string())
+
+    # -------------------------------------------- wins / ties / regressions
+    section("Dev only: v2 vs v1 wins / ties / regressions")
+    dev = df[df["split"] == "dev"].copy()
+    d = dev["y_v2"] - dev["y_v1"]
+    dev["outcome"] = np.select([d > 0, d < 0], ["win", "regression"], "tie")
+    dev["tie_type"] = np.where(dev["outcome"] != "tie", "",
+                               np.where(dev["y_v1"] == 1, "both_right", "both_wrong"))
+
+    def summarize(g: pd.DataFrame) -> pd.Series:
+        n = len(g)
+        w = int((g.outcome == "win").sum())
+        r = int((g.outcome == "regression").sum())
+        t = n - w - r
+        return pd.Series({
+            "n": n, "wins": w, "ties": t, "regressions": r,
+            "ties_both_right": int((g.tie_type == "both_right").sum()),
+            "ties_both_wrong": int((g.tie_type == "both_wrong").sum()),
+            "win_rate": w / n, "tie_rate": t / n, "regression_rate": r / n,
+            "acc_v1": g.y_v1.mean(), "acc_v2": g.y_v2.mean(),
+            "ate": g.y_v2.mean() - g.y_v1.mean(),
+        })
+
+    overall = summarize(dev).to_frame().T.assign(benchmark="ALL")
+    by_b = dev.groupby("benchmark").apply(summarize, include_groups=False).reset_index()
+    wtr = pd.concat([overall, by_b], ignore_index=True)
+    int_cols = ["n", "wins", "ties", "regressions", "ties_both_right", "ties_both_wrong"]
+    wtr[int_cols] = wtr[int_cols].astype(int)
+    wtr = wtr[["benchmark"] + [c for c in wtr.columns if c != "benchmark"]]
+    with pd.option_context("display.width", 200, "display.max_rows", None,
+                           "display.float_format", "{:.3f}".format):
+        print(wtr.to_string(index=False))
+
+    # ------------------------------------------------------------ save
+    section("Save")
+    full_cols = ["prompt_id", "group_id", "benchmark", "subtask", "split", "fold",
+                 "prompt", "prompt_raw", "y_v1", "y_v2", V1, V2]
+    df[full_cols].to_parquet(DATA / "prompts_full.parquet", index=False)
+    df[["prompt_id", "group_id", "benchmark", "prompt"]].to_parquet(
+        DATA / "prompts_for_rep.parquet", index=False)
+    df[["prompt_id", "split", "fold"]].to_csv(DATA / "folds.csv", index=False)
+    wtr.to_csv(RESULTS / "dev_wins_ties_regressions.csv", index=False)
+    for p in ["data/prompts_full.parquet", "data/prompts_for_rep.parquet",
+              "data/folds.csv", "results/dev_wins_ties_regressions.csv"]:
+        print("wrote", p)
+
+
+if __name__ == "__main__":
+    main()

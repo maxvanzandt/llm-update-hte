@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# STAT 260 project
+data/
+*.pkl
+*.parquet
+*.npy
+.env
+__pycache__/
