@@ -4,7 +4,8 @@ Run from the repo root:  python src/audit.py
 
 Outputs (data/ is git-ignored):
   data/prompts_full.parquet        all kept prompts with v1/v2 scores
-  data/prompts_for_rep.parquet     prompt_id, group_id, benchmark, prompt (for Quan)
+  data/prompts_for_rep.parquet     prompt_id, group_id, benchmark, subtask, prompt, kept
+                                   (all rows with both v1/v2 scores; kept = 0/1-scored subset)
   data/folds.csv                   prompt_id, split (dev/test), fold (0-4 in dev, -1 in test)
   results/dev_wins_ties_regressions.csv
 """
@@ -116,15 +117,11 @@ def main() -> None:
     bad = binary[~binary].index
     for s in bad:
         print(f"  {s:<30} n={n_by[s]:>6}  values={[float(x) for x in vals[s]]}")
-    print(f"total dropped: {int(n_by[bad].sum())} rows across {len(bad)} eval_names "
-          "(reason: score not in {0, 1})")
-    df = df[df["subtask"].isin(binary[binary].index)].copy()
-    df["y_v1"] = df[V1].astype(int)
-    df["y_v2"] = df[V2].astype(int)
-    print(f"remaining: {len(df)} rows, {df['benchmark'].nunique()} benchmarks "
-          f"({df['subtask'].nunique()} eval_names; mmlu-* collapsed to 'mmlu')")
+    print(f"total flagged kept=False: {int(n_by[bad].sum())} rows across {len(bad)} eval_names "
+          "(reason: score not in {0, 1}); they stay in prompts_for_rep only")
+    df["kept"] = df["subtask"].isin(binary[binary].index)
 
-    # ------------------------------------------------------------ ids
+    # ---------------------------------------- ids (on all rows with both scores)
     section("prompt_id")
     df["prompt_raw"] = df["prompt"]
     df["prompt"] = df["prompt_raw"].map(clean_prompt)
@@ -138,17 +135,28 @@ def main() -> None:
 
     section("group_id (duplicates by normalized text)")
     df["group_id"] = df["prompt"].map(lambda s: sha1(normalize(s))[:16])
-    sizes = df.groupby("group_id").size()
-    dup = sizes[sizes > 1]
-    print(f"unique groups: {len(sizes)}")
-    print(f"duplicate groups (size > 1): {len(dup)}, covering {int(dup.sum())} rows; "
-          f"max group size {int(sizes.max())}")
-    if len(dup):
-        dup_rows = df[df["group_id"].isin(dup.index)]
-        cross = dup_rows.groupby("group_id")["benchmark"].nunique()
-        print(f"duplicate groups spanning >1 benchmark: {int((cross > 1).sum())}")
-        print("duplicate rows by benchmark:")
-        print(dup_rows["benchmark"].value_counts().to_string())
+    for label, sub in [("all rows with both scores", df), ("kept (0/1) rows", df[df["kept"]])]:
+        sizes = sub.groupby("group_id").size()
+        dup = sizes[sizes > 1]
+        print(f"[{label}] n={len(sub)}  unique groups: {len(sizes)}  "
+              f"duplicate groups (size > 1): {len(dup)}, covering {int(dup.sum())} rows; "
+              f"max group size {int(sizes.max())}")
+        if len(dup):
+            dup_rows = sub[sub["group_id"].isin(dup.index)]
+            cross = dup_rows.groupby("group_id")["benchmark"].nunique()
+            print(f"  duplicate groups spanning >1 benchmark: {int((cross > 1).sum())}")
+            print("  duplicate rows by benchmark: "
+                  + ", ".join(f"{b}={n}" for b, n in dup_rows["benchmark"].value_counts().items()))
+    mixed = df.groupby("group_id")["kept"].nunique()
+    print(f"groups mixing kept and non-kept rows: {int((mixed > 1).sum())}")
+
+    rep = df[["prompt_id", "group_id", "benchmark", "subtask", "prompt", "kept"]].copy()
+
+    df = df[df["kept"]].copy()
+    df["y_v1"] = df[V1].astype(int)
+    df["y_v2"] = df[V2].astype(int)
+    print(f"\nkept for analysis: {len(df)} rows, {df['benchmark'].nunique()} benchmarks "
+          f"({df['subtask'].nunique()} eval_names; mmlu-* collapsed to 'mmlu')")
 
     # ----------------------------------------------------------- splits
     section("Grouped, benchmark-stratified split (seed 260)")
@@ -212,8 +220,9 @@ def main() -> None:
     full_cols = ["prompt_id", "group_id", "benchmark", "subtask", "split", "fold",
                  "prompt", "prompt_raw", "y_v1", "y_v2", V1, V2]
     df[full_cols].to_parquet(DATA / "prompts_full.parquet", index=False)
-    df[["prompt_id", "group_id", "benchmark", "prompt"]].to_parquet(
-        DATA / "prompts_for_rep.parquet", index=False)
+    rep.to_parquet(DATA / "prompts_for_rep.parquet", index=False)
+    print(f"prompts_for_rep: {len(rep)} rows, kept={int(rep['kept'].sum())}, "
+          f"not kept={int((~rep['kept']).sum())}")
     df[["prompt_id", "split", "fold"]].to_csv(DATA / "folds.csv", index=False)
     wtr.to_csv(RESULTS / "dev_wins_ties_regressions.csv", index=False)
     for p in ["data/prompts_full.parquet", "data/prompts_for_rep.parquet",
