@@ -228,6 +228,8 @@ data/*
 !data/prompts_for_rep.parquet
 !data/folds.csv
 !data/masked_for_quan.parquet
+/inputs/
+/runs/
 *.pkl
 *.npy
 .env

@@ -11,6 +11,7 @@ dependencies:
   - numpy=2.4.6
   - pyarrow=26.0.1
   - scikit-learn=1.9.1
+  - scipy=1.16.2
   - huggingface_hub=2.5.0
   # representation side (pip-only; CPU torch wheels)
   - pip:

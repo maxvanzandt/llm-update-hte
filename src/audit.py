@@ -13,6 +13,7 @@ Outputs (data/ is git-ignored):
 
 from __future__ import annotations
 
+import argparse
 import ast
 import hashlib
 import re
@@ -85,15 +86,46 @@ def find_claude_cols(cols: list[str]) -> tuple[str, str]:
     return v1[0], v2[0]
 
 
-def main() -> None:
-    DATA.mkdir(exist_ok=True)
-    RESULTS.mkdir(exist_ok=True)
+def assign_folds(df: pd.DataFrame, fixed_folds: Path | None) -> pd.DataFrame:
+    if fixed_folds is not None:
+        folds = pd.read_csv(fixed_folds, usecols=["prompt_id", "split", "fold"],
+                            dtype={"prompt_id": str, "fold": "int64"}, keep_default_na=False)
+        df = df.merge(folds, on="prompt_id", how="outer", indicator=True, validate="one_to_one")
+        if not df._merge.eq("both").all():
+            raise ValueError("The fixed fold file must cover exactly the binary analysis prompt IDs")
+        dev, test = df.split.eq("dev"), df.split.eq("test")
+        if not ((dev & df.fold.ge(0)) | (test & df.fold.eq(-1))).all() or not (dev.any() and test.any()):
+            raise ValueError("Expected development folds numbered from zero and held-out fold -1")
+        return df.drop(columns="_merge")
+
+    df = df.reset_index(drop=True)
+    outer = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
+    _, test_idx = next(outer.split(df, df["stratum"], df["group_id"]))
+    df["split"] = "dev"
+    df.loc[test_idx, "split"] = "test"
+    df["fold"] = -1
+
+    dev = df[df["split"] == "dev"]
+    inner = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
+    for k, (_, va) in enumerate(inner.split(dev, dev["stratum"], dev["group_id"])):
+        df.loc[dev.index[va], "fold"] = k
+    return df
+
+
+def main(source: Path | None = None, data: Path = DATA, results: Path = RESULTS,
+         fixed_folds: Path | None = None) -> None:
+    data.mkdir(parents=True, exist_ok=True)
+    results.mkdir(parents=True, exist_ok=True)
 
     # ---------------------------------------------------------------- load
     section("Load")
-    path = hf_hub_download(HF_REPO, HF_FILE, repo_type="dataset", local_dir=DATA)
-    df = pd.read_pickle(path)
-    print(f"{HF_FILE}: {df.shape[0]} rows x {df.shape[1]} cols")
+    source = source or data / HF_FILE
+    if not source.is_file():
+        if source != data / HF_FILE:
+            raise SystemExit(f"RouterBench source not found: {source}")
+        source = Path(hf_hub_download(HF_REPO, HF_FILE, repo_type="dataset", local_dir=data))
+    df = pd.read_parquet(source) if source.suffix == ".parquet" else pd.read_pickle(source)
+    print(f"{source.name}: {df.shape[0]} rows x {df.shape[1]} cols")
 
     section("All columns")
     for c in df.columns:
@@ -190,18 +222,8 @@ def main() -> None:
     rep["stratum"] = rep["prompt_id"].map(df.set_index("prompt_id")["stratum"])
 
     # ----------------------------------------------------------- splits
-    section("Grouped, stratum-stratified split (seed 260)")
-    df = df.reset_index(drop=True)
-    outer = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
-    _, test_idx = next(outer.split(df, df["stratum"], df["group_id"]))
-    df["split"] = "dev"
-    df.loc[test_idx, "split"] = "test"
-    df["fold"] = -1
-
-    dev = df[df["split"] == "dev"]
-    inner = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
-    for k, (_, va) in enumerate(inner.split(dev, dev["stratum"], dev["group_id"])):
-        df.loc[dev.index[va], "fold"] = k
+    section("Published splits and folds" if fixed_folds else "Grouped, stratum-stratified split (seed 260)")
+    df = assign_folds(df, fixed_folds)
 
     # sanity: no group crosses split or fold
     assert df.groupby("group_id")["split"].nunique().max() == 1
@@ -260,18 +282,24 @@ def main() -> None:
     other_models = [c for c in model_cols if "claude" not in c.lower()]
     full_cols = (["prompt_id", "group_id", "benchmark", "subtask", "stratum", "split", "fold",
                   "prompt", "prompt_raw", "y_v1", "y_v2", V1, V2] + other_models)
-    df[full_cols].to_parquet(DATA / "prompts_full.parquet", index=False)
-    rep.to_parquet(DATA / "prompts_for_rep.parquet", index=False)
+    df[full_cols].to_parquet(data / "prompts_full.parquet", index=False)
+    rep.to_parquet(data / "prompts_for_rep.parquet", index=False)
     print(f"prompts_for_rep: {len(rep)} rows, kept={int(rep['kept'].sum())}, "
           f"not kept={int((~rep['kept']).sum())}")
-    df[["prompt_id", "split", "fold"]].to_csv(DATA / "folds.csv", index=False)
-    wtr.to_csv(RESULTS / "dev_wins_ties_regressions.csv", index=False)
-    wtr_s.to_csv(RESULTS / "dev_wins_ties_regressions_by_stratum.csv", index=False)
-    for p in ["data/prompts_full.parquet", "data/prompts_for_rep.parquet",
-              "data/folds.csv", "results/dev_wins_ties_regressions.csv",
-              "results/dev_wins_ties_regressions_by_stratum.csv"]:
+    df[["prompt_id", "split", "fold"]].to_csv(data / "folds.csv", index=False)
+    wtr.to_csv(results / "dev_wins_ties_regressions.csv", index=False)
+    wtr_s.to_csv(results / "dev_wins_ties_regressions_by_stratum.csv", index=False)
+    for p in [data / "prompts_full.parquet", data / "prompts_for_rep.parquet",
+              data / "folds.csv", results / "dev_wins_ties_regressions.csv",
+              results / "dev_wins_ties_regressions_by_stratum.csv"]:
         print("wrote", p)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, help="local RouterBench Parquet or the official pickle")
+    parser.add_argument("--data-dir", type=Path, default=DATA)
+    parser.add_argument("--results-dir", type=Path, default=RESULTS)
+    parser.add_argument("--fixed-folds", type=Path, help="reuse the published fold CSV")
+    args = parser.parse_args()
+    main(args.source, args.data_dir, args.results_dir, args.fixed_folds)
