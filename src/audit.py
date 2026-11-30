@@ -3,11 +3,12 @@
 Run from the repo root:  python src/audit.py
 
 Outputs (data/ is git-ignored):
-  data/prompts_full.parquet        all kept prompts with v1/v2 scores
-  data/prompts_for_rep.parquet     prompt_id, group_id, benchmark, subtask, prompt, kept
+  data/prompts_full.parquet        all kept prompts with v1/v2 + non-Claude scores, stratum
+  data/prompts_for_rep.parquet     prompt_id, group_id, benchmark, subtask, prompt, kept, stratum
                                    (all rows with both v1/v2 scores; kept = 0/1-scored subset)
   data/folds.csv                   prompt_id, split (dev/test), fold (0-4 in dev, -1 in test)
-  results/dev_wins_ties_regressions.csv
+  results/dev_wins_ties_regressions.csv            (by benchmark)
+  results/dev_wins_ties_regressions_by_stratum.csv
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ DATA = ROOT / "data"
 RESULTS = ROOT / "results"
 HF_REPO = "withmartian/routerbench"
 HF_FILE = "routerbench_0shot.pkl"
+MIN_STRATUM = 25          # strata with fewer kept prompts are merged
+SMALL_STRATUM = "small_other"
 
 
 def section(title: str) -> None:
@@ -57,6 +60,20 @@ def normalize(s: str) -> str:
 
 def to_benchmark(eval_name: str) -> str:
     return "mmlu" if eval_name.startswith("mmlu-") else eval_name
+
+
+def make_strata(benchmark: pd.Series, subtask: pd.Series) -> pd.Series:
+    """MMLU -> its subtask; other benchmarks -> benchmark name.
+
+    Strata with < MIN_STRATUM kept prompts are merged: small MMLU subtasks into
+    'mmlu_other'; small non-MMLU benchmarks (each is a single-subtask benchmark)
+    are pooled into SMALL_STRATUM.
+    """
+    raw = subtask.where(benchmark == "mmlu", benchmark)
+    n = raw.map(raw.value_counts())
+    small = n < MIN_STRATUM
+    merged = np.where(benchmark == "mmlu", "mmlu_other", SMALL_STRATUM)
+    return raw.where(~small, pd.Series(merged, index=raw.index))
 
 
 def find_claude_cols(cols: list[str]) -> tuple[str, str]:
@@ -158,18 +175,32 @@ def main() -> None:
     print(f"\nkept for analysis: {len(df)} rows, {df['benchmark'].nunique()} benchmarks "
           f"({df['subtask'].nunique()} eval_names; mmlu-* collapsed to 'mmlu')")
 
+    # ---------------------------------------------------------- strata
+    section(f"Strata (MMLU subtask, else benchmark; < {MIN_STRATUM} kept merged)")
+    raw_st = df["subtask"].where(df["benchmark"] == "mmlu", df["benchmark"])
+    df["stratum"] = make_strata(df["benchmark"], df["subtask"])
+    merged = raw_st[raw_st != df["stratum"]]
+    for tgt in sorted(df.loc[merged.index, "stratum"].unique()):
+        srcs = raw_st[(df["stratum"] == tgt) & (raw_st != tgt)].value_counts()
+        print(f"{tgt} <- " + ", ".join(f"{k} ({v})" for k, v in srcs.items()))
+    sizes = df["stratum"].value_counts()
+    print(f"\n{len(sizes)} strata (min size {sizes.min()}):")
+    print(sizes.to_string())
+    # non-kept rows have no stratum (strata are defined on kept prompts only)
+    rep["stratum"] = rep["prompt_id"].map(df.set_index("prompt_id")["stratum"])
+
     # ----------------------------------------------------------- splits
-    section("Grouped, benchmark-stratified split (seed 260)")
+    section("Grouped, stratum-stratified split (seed 260)")
     df = df.reset_index(drop=True)
     outer = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
-    _, test_idx = next(outer.split(df, df["benchmark"], df["group_id"]))
+    _, test_idx = next(outer.split(df, df["stratum"], df["group_id"]))
     df["split"] = "dev"
     df.loc[test_idx, "split"] = "test"
     df["fold"] = -1
 
     dev = df[df["split"] == "dev"]
     inner = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
-    for k, (_, va) in enumerate(inner.split(dev, dev["benchmark"], dev["group_id"])):
+    for k, (_, va) in enumerate(inner.split(dev, dev["stratum"], dev["group_id"])):
         df.loc[dev.index[va], "fold"] = k
 
     # sanity: no group crosses split or fold
@@ -179,9 +210,12 @@ def main() -> None:
     print(df["split"].value_counts(normalize=True).round(3).to_string())
     print("\ndev fold sizes:")
     print(df[df.split == "dev"]["fold"].value_counts().sort_index().to_string())
-    print("\ntest share by benchmark:")
-    print(df.groupby("benchmark")["split"].apply(lambda s: (s == "test").mean())
-            .round(3).to_string())
+    with pd.option_context("display.max_rows", None):
+        for col in ["stratum", "benchmark"]:
+            share = df.groupby(col)["split"].agg(n="size", test_share=lambda s: (s == "test").mean())
+            print(f"\ntest share by {col} (range {share.test_share.min():.3f}"
+                  f"-{share.test_share.max():.3f}):")
+            print(share.round(3).to_string())
 
     # -------------------------------------------- wins / ties / regressions
     section("Dev only: v2 vs v1 wins / ties / regressions")
@@ -205,28 +239,37 @@ def main() -> None:
             "ate": g.y_v2.mean() - g.y_v1.mean(),
         })
 
-    overall = summarize(dev).to_frame().T.assign(benchmark="ALL")
-    by_b = dev.groupby("benchmark").apply(summarize, include_groups=False).reset_index()
-    wtr = pd.concat([overall, by_b], ignore_index=True)
-    int_cols = ["n", "wins", "ties", "regressions", "ties_both_right", "ties_both_wrong"]
-    wtr[int_cols] = wtr[int_cols].astype(int)
-    wtr = wtr[["benchmark"] + [c for c in wtr.columns if c != "benchmark"]]
+    def wtr_table(by: str) -> pd.DataFrame:
+        overall = summarize(dev).to_frame().T.assign(**{by: "ALL"})
+        per = dev.groupby(by).apply(summarize, include_groups=False).reset_index()
+        t = pd.concat([overall, per], ignore_index=True)
+        int_cols = ["n", "wins", "ties", "regressions", "ties_both_right", "ties_both_wrong"]
+        t[int_cols] = t[int_cols].astype(int)
+        return t[[by] + [c for c in t.columns if c != by]]
+
+    wtr = wtr_table("benchmark")
+    wtr_s = wtr_table("stratum")
     with pd.option_context("display.width", 200, "display.max_rows", None,
                            "display.float_format", "{:.3f}".format):
         print(wtr.to_string(index=False))
+        print("\nby stratum:")
+        print(wtr_s.to_string(index=False))
 
     # ------------------------------------------------------------ save
     section("Save")
-    full_cols = ["prompt_id", "group_id", "benchmark", "subtask", "split", "fold",
-                 "prompt", "prompt_raw", "y_v1", "y_v2", V1, V2]
+    other_models = [c for c in model_cols if "claude" not in c.lower()]
+    full_cols = (["prompt_id", "group_id", "benchmark", "subtask", "stratum", "split", "fold",
+                  "prompt", "prompt_raw", "y_v1", "y_v2", V1, V2] + other_models)
     df[full_cols].to_parquet(DATA / "prompts_full.parquet", index=False)
     rep.to_parquet(DATA / "prompts_for_rep.parquet", index=False)
     print(f"prompts_for_rep: {len(rep)} rows, kept={int(rep['kept'].sum())}, "
           f"not kept={int((~rep['kept']).sum())}")
     df[["prompt_id", "split", "fold"]].to_csv(DATA / "folds.csv", index=False)
     wtr.to_csv(RESULTS / "dev_wins_ties_regressions.csv", index=False)
+    wtr_s.to_csv(RESULTS / "dev_wins_ties_regressions_by_stratum.csv", index=False)
     for p in ["data/prompts_full.parquet", "data/prompts_for_rep.parquet",
-              "data/folds.csv", "results/dev_wins_ties_regressions.csv"]:
+              "data/folds.csv", "results/dev_wins_ties_regressions.csv",
+              "results/dev_wins_ties_regressions_by_stratum.csv"]:
         print("wrote", p)
 
 
