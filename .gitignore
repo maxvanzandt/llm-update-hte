@@ -223,9 +223,11 @@ __marimo__/
 .streamlit/secrets.toml
 
 # STAT 260 project
-data/
+# data/ is ignored except Quan's two inputs (prompts_full.parquet etc. stay out)
+data/*
+!data/prompts_for_rep.parquet
+!data/folds.csv
 *.pkl
-*.parquet
 *.npy
 .env
 __pycache__/

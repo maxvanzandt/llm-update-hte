@@ -1,17 +1,24 @@
 # Handoff spec: Max ↔ Quan
 
-All files live in `data/` (git-ignored). Seed 260. Join everything on `prompt_id` (string).
+All files live in `data/`. Seed 260. Join everything on `prompt_id` (string).
+
+`data/` is git-ignored except for the two input files in section 1. Everything else in `data/` stays local.
 
 ## Rule
 
 **Models only ever see factual Y from the masked table, never paired scores.**
-`prompts_full.parquet` (with both v1 and v2 scores) is for evaluation only and is never an input to a model.
+`data/prompts_full.parquet` (the paired v1/v2 scores) is for evaluation only. It is never an input to a model and is **never committed**.
 
 ---
 
 ## 1. To Quan: prompts and folds
 
-Shipped as `data/handoff_for_quan.zip`, which contains the two files below.
+Get them with **`git pull`**. These are the only two files in `data/` that are tracked in git:
+
+- `data/prompts_for_rep.parquet`: all 36.5k prompts, with the `kept` flag
+- `data/folds.csv`: test = −1
+
+Neither file contains any model scores.
 
 ### `data/prompts_for_rep.parquet`
 
