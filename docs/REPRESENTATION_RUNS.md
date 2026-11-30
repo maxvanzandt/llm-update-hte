@@ -1,13 +1,14 @@
 # Difficulty and representation experiments
 
-The completed runs use the frozen MiniLM 512-token cache and the development mask, folds and zoo labels from commit `0d03c1b`. Their aggregate development scores are in [results/representation_runs](../results/representation_runs/). Each table reports estimates across three assignment settings and five seeds. Assignments reuse prompts across seeds.
+The completed runs use the development mask, folds and zoo labels from commit `0d03c1b`. The encoder comparisons use frozen 512-token MiniLM and BGE-M3 embeddings and share the MiniLM Claude nuisance targets. Their aggregate development scores are in [results/representation_runs](../results/representation_runs/). Each table reports estimates across three assignment settings and five seeds. Assignments reuse prompts across seeds.
 
 | Table | Run |
 |---|---|
 | `minilm_initial_routing.csv`, `minilm_initial_difficulty.csv` | Benchmark-only ridge, benchmark with frozen text features, predicted zoo difficulty, and the original ψ-trained projection. |
 | `projection_diagnostics.csv`, `projection_epoch_selection.csv` | Smaller regularized ψ projection at 30 epochs and with nested early stopping. Includes the measured-difficulty development diagnostic and the original controls. |
 | `minilm_zoo_routing.csv`, `minilm_zoo_by_benchmark.csv` | Full MiniLM comparison of ridge difficulty prediction and an eight-output model trained on zoo model correctness. |
-| `hellaswag_encoder_pilot.csv` | A paired MiniLM/BGE-M3 development pilot with 50 HellaSwag prompts from each of five published folds. The full BGE-M3 run is pending. |
+| `hellaswag_encoder_pilot.csv` | A paired MiniLM/BGE-M3 development pilot with 50 HellaSwag prompts from each of five published folds. |
+| `bge_m3_zoo_routing.csv`, `bge_m3_zoo_by_benchmark.csv` | Full BGE-M3 comparison of ridge and the eight-output model on the same development prompts as MiniLM. Savio job `42402425`. |
 
 The eight-output model uses a 16-unit tanh layer, a binary cross-entropy loss over the eight zoo models, and 12 epochs of AdamW with fixed seed 260. The mean predicted error rate is the difficulty input. The routing head uses benchmark and that scalar. It uses the same doubly robust targets and ridge specification for each encoder and difficulty predictor. Zoo labels used for training a difficulty predictor are restricted to its training folds. The measured-difficulty diagnostic supplies measured scores for the scored development fold.
 
