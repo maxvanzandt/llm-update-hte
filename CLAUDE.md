@@ -18,6 +18,7 @@ Columns: `prompt_id, fold, seed, method, mu_v1, mu_v2`.
 - Seed 260.
 - Code lives in `src/`.
 - Code help only; interpretation and write-up are ours.
+- Whenever you install, upgrade or remove a package, or add a new import in src/, update environment.yml and requirements.txt with pinned versions in the same commit. Never commit code that imports something missing from them. This applies to both Max and Quan.
 
 ## Environment
-`conda activate stat260proj` (Python 3.11; pandas, numpy, pyarrow, scikit-learn, huggingface_hub).
+`conda env create -f environment.yml && conda activate stat260proj` (Python 3.11). Pinned direct dependencies live in `environment.yml` and `requirements.txt`.
