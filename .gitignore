@@ -228,6 +228,7 @@ data/*
 !data/prompts_for_rep.parquet
 !data/folds.csv
 !data/masked_for_quan.parquet
+!data/zoo_labels_dev.parquet
 /inputs/
 /runs/
 *.pkl
