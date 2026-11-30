@@ -141,3 +141,52 @@ Train only on rows with `split == "dev"` (equivalently, non-null `Y`) for the ma
 - **Test rows:** come from models fit on all of dev.
 - Each model is trained only on dev rows of `masked_for_quan.parquet` with non-null `Y`, for the matching `setting` and `seed`.
 - Return one row per prompt (dev and test) × setting × seed × method.
+
+---
+
+## 5. Causal side: estimation and evaluation (Max)
+
+`bash run_causal.sh` runs `dummy_predict → estimate (bench, bench_subject) → evaluate`. It needs `data/masked.parquet` and `data/prompts_full.parquet` from `src/audit.py` and `src/mask.py`.
+
+**Plugging in Quan's predictions:** pass the file to `estimate.py`, then re-run `evaluate.py`:
+
+```bash
+python src/estimate.py --preds data/preds_quan.parquet --features bench
+python src/estimate.py --preds data/preds_quan.parquet --features emb:data/emb_minilm.parquet
+python src/evaluate.py
+# or: PREDS=data/preds_quan.parquet EMB=data/emb_minilm.parquet bash run_causal.sh
+```
+
+The predictions file must have exactly the section 4 columns, in order (`prompt_id, fold, seed, setting, method, mu_v1, mu_v2`). It must cover every kept prompt (dev and test) for every setting × seed × method, and its folds must match `folds.csv`. `estimate.py` checks all of this. Results from several prediction files accumulate in `data/tau_hat.parquet`, keyed by (method, estimator, features), so method names must be unique across files. `bench_mean` is reserved for the reference router.
+
+**Guards (`src/causal_io.py`):**
+- Estimation reads T, Y and pi only from `data/masked.parquet`, and test Y is nulled on load.
+- Every fit asserts that its rows are dev rows with a factual Y.
+- Any file named `prompts_full.parquet`, or containing `y_v1`/`y_v2`, is refused.
+- Paired scores can be read only from `src/evaluate.py`, and only for test prompts.
+- These guards are tested in `tests/test_causal_side.py`.
+
+**Estimators** (`src/estimate.py`; output `data/tau_hat.parquet`, test prompts only, columns `prompt_id, setting, seed, method, estimator, features, tau_hat`):
+- `plugin`: τ̂ = mu_v2 − mu_v1. This doesn't depend on the final-stage features, so `features = "none"`.
+- `dr`: ψ = mu_v2 − mu_v1 + T(Y − mu_v2)/π − (1−T)(Y − mu_v1)/(1−π) on dev, using out-of-fold mu and the stored pi. Then ridge of ψ on the features, with alpha chosen by 5-fold CV over the fixed grouped dev folds (`RidgeCV`, alphas 10^-3 to 10^4), predicting test.
+- Features: `bench` (one-hot benchmark), `bench_subject` (one-hot stratum), or `emb:<file>` (embeddings + one-hot benchmark). All methods use the same regressor and features.
+
+**Dummy predictors** (`src/dummy_predict.py` → `data/preds_dummy.parquet`, in the section 4 format):
+- `const`, `bench_mean` and `bench_subject_mean` are per-arm cell means of factual dev Y.
+- Fallback when a cell has no observations for an arm: stratum, then benchmark, then global.
+- Dev predictions are out-of-fold; test predictions come from a fit on all of dev.
+
+**Evaluation outputs** (`src/evaluate.py`, test prompts only, D = y_v2 − y_v1):
+
+| file | contents |
+|---|---|
+| `results/eval_long.csv` | One row per setting × seed × method × estimator × features. Columns: routing accuracy, always-v1/v2, oracle, gap closed, share routed to v2, mean τ̂, mean D, bottom-10% D (overall and within-benchmark), RMSE, Δ vs reference with 95% bootstrap CIs (accuracy, bottom-10% D) |
+| `results/eval_summary.csv` | The same metrics as mean and sd over the 5 seeds, plus mean CI bounds and the number of seeds whose CI excludes 0 |
+| `results/eval_checks.txt` | Sanity checks and notes |
+| `results/estimate_diagnostics.csv` | Per fit: ψ mean/sd, chosen alpha, n |
+
+Definitions:
+- **Routing:** route to v2 if τ̂ ≥ 0 (ties at exactly 0 go to v2).
+- **Reference router:** `bench_mean` × `dr` × `bench`. Gap closed = (acc − acc_ref)/(oracle − acc_ref).
+- **Bottom-10%:** the ⌈10%⌉ lowest τ̂, with ties broken by a fixed random key (seed 260). The within-benchmark version takes ⌈10%⌉ of each benchmark and pools them.
+- **Bootstrap:** 2,000 resamples of test prompts (seed 260), with the same resamples for every row.
