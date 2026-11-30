@@ -21,6 +21,10 @@ pip/venv users can use `pip install -r requirements.txt` (Python 3.11) instead.
 
 Run `python -m src.eda --prompts data/prompts_for_rep.parquet --folds data/folds.csv` for the benchmark mix, prompt lengths and duplicate groups in the published split. To rebuild the audit from a local zero-shot export and reuse the published folds, run `python -m src.audit --source data/routerbench_0shot.pkl --fixed-folds data/folds.csv --data-dir runs/audit/data --results-dir runs/audit/results`.
 
+The [EDA notebook](notebooks/routerbench_eda.ipynb) generates tables and charts for the published folds. It requires the official zero-shot pickle at `data/routerbench_0shot.pkl` and a notebook environment with Matplotlib.
+
+See [representation experiments](docs/REPRESENTATION_RUNS.md) for the ψ projection, zoo difficulty, BGE-M3 pilot and full Savio job.
+
 ## Prompt embeddings and outcome models
 
 The pipeline exports one pair of out-of-fold expected correctness scores per development prompt, assignment scheme, seed and method. The Parquet handoff can also include test-prompt predictions from models fit on all development rows. `mu_v1` corresponds to Claude v1 (`A=0`) and `mu_v2` to Claude v2 (`A=1`). The teammate running the common doubly robust estimator can join these predictions to the factual manifest.

@@ -72,10 +72,10 @@ def frozen(train, valid, a, y, settings):
 
 
 class Projection(nn.Module):
-    def __init__(self, text_dim, benchmark_dim, width):
+    def __init__(self, text_dim, benchmark_dim, width, outputs=2):
         super().__init__()
         self.project = nn.Sequential(nn.Linear(text_dim, width), nn.Tanh())
-        self.heads = nn.Linear(width + benchmark_dim, 2)
+        self.heads = nn.Linear(width + benchmark_dim, outputs)
 
     def forward(self, text, benchmark):
         z = self.project(text)

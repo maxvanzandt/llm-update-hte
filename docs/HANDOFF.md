@@ -193,9 +193,11 @@ Definitions:
 
 ---
 
-## 6. Proposed learners (spec for Quan; not implemented yet)
+## 6. Learned representations
 
-Both learners follow the existing contract:
+[Representation runs](REPRESENTATION_RUNS.md) lists the implemented ψ projection, predicted zoo difficulty, early-stopping diagnostics and encoder comparisons.
+
+The initial ψ and difficulty fits follow the existing fold contract:
 - Dev predictions are out-of-fold: fold k comes from a fit on the other dev folds.
 - Test predictions come from a fit on all of dev.
 - Training uses only dev rows of `masked_for_quan.parquet` with non-null Y, for the matching `setting` and `seed`.
@@ -208,10 +210,12 @@ Both learners follow the existing contract:
 - **Target:** the DR pseudo-outcome ψ = mu_v2 − mu_v1 + T(Y − mu_v2)/π − (1−T)(Y − mu_v1)/(1−π). It uses the known π (`pi` column) and mu that are themselves **out-of-fold**: the mu for a training prompt must come from a nuisance model that never saw that prompt. When fitting the projection for fold k, compute ψ only on the training folds, using nuisance predictions cross-fitted within those folds.
 - **Loss:** squared error (ψ − τ̂)². The output is τ̂ directly.
 - **Outputs:**
-  - Predictions in the section 4 format. Because the model outputs τ̂ rather than two arms, write `mu_v1 = 0` and `mu_v2 = τ̂`, so that `mu_v2 − mu_v1 = τ̂` (the plug-in path in `estimate.py`).
+  - Direct effect estimates in `tau_hat.parquet` in the evaluator format. Use `tau_dev.parquet` for out-of-fold development estimates.
   - The learned representation z for each prompt (see 6c).
 
-### 6b. Model-zoo auxiliary training (`method = zoo_aux`)
+### 6b. Proposed joint model-zoo auxiliary training (`method = zoo_aux`)
+
+The implemented zoo learners predict difficulty from text in a separate stage. The joint outcome and auxiliary objective below is a proposed extension.
 
 - **Architecture:** the shared projection z feeds the main outcome heads (mu_v1, mu_v2, factual loss as in `projection`) plus an auxiliary multi-task head. The auxiliary head predicts the 8 non-Claude models' 0/1 outcomes (WizardLM-13B, gpt-3.5-turbo, gpt-4, code-llama-34b, llama-2-70b, mistral-7b, mixtral-8x7b, Yi-34B), with a summed binary cross-entropy and a fixed weight.
 - **Auxiliary labels** are used on **training prompts only**, never for held-out-fold or test prompts. At prediction time the auxiliary head is ignored, and the input is text + benchmark only.
