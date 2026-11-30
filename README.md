@@ -11,6 +11,8 @@ python src/audit.py
 
 pip/venv users can use `pip install -r requirements.txt` (Python 3.11) instead.
 
+- All randomness uses seed 260.
+- Data files other than `data/prompts_for_rep.parquet`, `data/folds.csv` and `data/masked_for_quan.parquet` are not in git; `python src/audit.py` regenerates them from RouterBench (and `python src/mask.py` regenerates the masked tables).
 - Audit splits use seed 260. Factual assignment uses the seeds in the published mask.
 - The published learner inputs are `data/prompts_for_rep.parquet`, `data/folds.csv` and `data/masked_for_quan.parquet`. Keep generated embeddings, predictions and paired scores local.
 - GPU note: environment.yml installs CPU torch. For GPU training, install the CUDA build of the same torch version from pytorch.org.

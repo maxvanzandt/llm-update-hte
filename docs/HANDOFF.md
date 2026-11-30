@@ -9,8 +9,20 @@ All files live in `data/`. Seed 260. Join everything on `prompt_id` (string).
 - **Models only ever see factual Y from the masked table, never paired scores.**
 - **Learners train only on dev rows with non-null `Y`.** Test `Y` is null in `masked_for_quan.parquet` and is never used for fitting or tuning.
 - `data/prompts_full.parquet` (the paired v1/v2 scores) and `data/masked.parquet` (masked table with test Y) are Max's only. They are for evaluation and are **never committed**.
+- **Single source of truth for assignment: src/mask.py → data/masked_for_quan.parquet. Learner code must read T, Y, pi from that file and never re-mask.**
+
+## Open TODOs
+
+- **TODO (Quan): `scripts/run_local.sh complete` can re-mask.** If the manifest file is missing (and `MANIFEST` is unset), it runs `python -m src.causal mask` and trains on that output instead of `data/masked_for_quan.parquet`. Two things are wrong with that:
+  - **It uses a different rule from `src/mask.py`:** settings `uniform` and `benchmark_dependent`, π from 0.2 to 0.8 across benchmarks in **alphabetical** order (not by difficulty), not recentered to 0.5 and not clipped, independent Bernoulli draws (not complete randomization within benchmark), and RNG `default_rng([seed, i])`.
+  - **The default manifest falls back to `data/masked.parquet`** (Max's local file with test Y) when `masked_for_quan.parquet` is absent.
+
+  `src/nuisance/` itself is clean: it reads T, Y and pi only through `read_handoff`, uses dev Y only, and its RNG is limited to minibatch shuffling. `scripts/savio.sbatch` and `scripts/smoke.sh` never call the `causal.py` masker; `smoke.sh` uses a synthetic fixture. Suggested fix: make `run_local.sh` fail if `data/masked_for_quan.parquet` is missing on real data, and limit `causal.py mask` to `--data-kind synthetic`.
+- **Minor (Quan):** `run_local.sh` still looks for `handoff_for_quan.zip`. That zip was retired, and the inputs now come via `git pull`.
 
 ## Changelog
+
+- **2026-11-30: Quan's learner branch merged** (`quan/learner-handoff`): `src/nuisance/`, `src/causal.py`, `src/routing.py`, `src/eda.py`, `scripts/`, `tests/`. scipy is pinned at 1.17.1.
 
 - **2026-11-29: stratum re-split.** The dev/test split and the 5 dev folds were redone, stratified on `stratum` instead of `benchmark`. `folds.csv` and `prompts_for_rep.parquet` changed (assignments differ from the earlier benchmark-stratified version), so `git pull` and **refit anything built on the old folds**.
 
@@ -70,7 +82,9 @@ Record each encoder below:
 
 | encoder (`<encoder>` in filename) | model name / checkpoint | max length (tokens) | truncation side | pooling | normalization | dim | rows covered |
 |---|---|---|---|---|---|---|---|
-| _TBD_ | | | | | | | |
+| `minilm` (`data/emb_minilm.parquet`) | `sentence-transformers/all-MiniLM-L6-v2` @ revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf` | 256, including special tokens | right | attention-mask mean | L2 | 384 | all 36,497 prompts in `prompts_for_rep` (each distinct text encoded once) |
+
+Source: `src/nuisance/encoding.py` defaults (`python -m nuisance encode`). The encoder sees prompt text only, with no benchmark label. `BAAI/bge-m3` is supported as an alternative and defaults to CLS pooling.
 
 ---
 
