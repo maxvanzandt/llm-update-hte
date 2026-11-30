@@ -1,0 +1,143 @@
+dev prompts: 22872 (test prompts excluded; paired dev scores used for exploration only)
+
+==============================================================================
+1. Within-benchmark heterogeneity (dev)
+==============================================================================
+Benchmarks with n >= 50 (dev):
+                     unit     n  mean_D  var_D  win_rate  regression_rate  se_mean_D
+                     mmlu 11233 -0.0277 0.1589    0.0660           0.0937     0.0038
+                hellaswag  8033  0.0606 0.3132    0.1887           0.1281     0.0062
+            arc-challenge  1176 -0.0009 0.0843    0.0417           0.0425     0.0085
+               winogrande  1014  0.0079 0.1993    0.1036           0.0957     0.0140
+                     mbpp   342  0.0556 0.2168    0.1374           0.0819     0.0252
+           chinese_zodiac   315 -0.1587 0.3314    0.0984           0.2571     0.0324
+           bias_detection   228 -0.0307 0.2325    0.1009           0.1316     0.0319
+           abstract2title   204  0.0049 0.0049    0.0049           0.0000     0.0049
+Chinese_character_riddles    80  0.0000 0.1013    0.0500           0.0500     0.0356
+
+MMLU subjects (all 57 have n >= 50); mean D ranges -0.133 to +0.050; median se of a subject mean 0.032
+lowest 5:
+                         unit   n  mean_D  se_mean_D
+         mmlu-human-sexuality 105 -0.1333     0.0407
+mmlu-college-computer-science  80 -0.1000     0.0490
+        mmlu-security-studies 196 -0.0867     0.0353
+              mmlu-management  82 -0.0854     0.0396
+  mmlu-high-school-us-history 163 -0.0798     0.0325
+highest 5:
+                       unit   n  mean_D  se_mean_D
+               mmlu-anatomy 108  0.0093     0.0335
+     mmlu-computer-security  80  0.0250     0.0397
+ mmlu-high-school-geography 158  0.0253     0.0310
+mmlu-elementary-mathematics 302  0.0430     0.0249
+   mmlu-high-school-physics 120  0.0500     0.0310
+
+Permutation tests (5000 label shuffles, seed 260); statistic = n-weighted between-group variance of mean D. 'excess' = observed minus permutation-null mean, as a share of total var(D).
+                               test     n  groups  total_var  between_var  between_share  null_between_share_mean  excess_between_share  p_value
+between MMLU subjects (within MMLU) 11233      57     0.1589    0.0009217       0.005802                 0.004964              0.000838   0.1876
+       between benchmarks (all dev) 22872      24     0.2158     0.002184        0.01012                 0.001011              0.009109   0.0002
+
+Variance decomposition of D: only MMLU has several subjects; every other benchmark is a single subtask, so its variance is 100% within-subject.
+MMLU: between subjects 0.58% of var(D) (chance level 0.50%), within subjects 99.42%.
+
+==============================================================================
+2. Noise vs signal: 0-shot vs 5-shot (dev)
+==============================================================================
+Matching: by sample_id (22872/22872 dev prompts). 12 dev ids repeat in the 5-shot file (Claude scores equal across the repeats for 12 of them); the first row containing the 0-shot question was kept. Every match contains the 0-shot question.
+Excluded: 1416 matched prompts whose 5-shot text is identical to 0-shot. Their Claude scores are identical in 1416 of them, i.e. copied, not re-run, which would inflate reliability.
+Used: 21444 dev prompts (5-shot text differs and both 5-shot scores are binary).
+                           benchmark  n_dev  matched  identical_text  identical_text_same_scores  used
+           Chinese_character_riddles     80       80              80                          80     0
+                      abstract2title    204      204             204                         204     0
+                    accounting_audit     24       24              24                          24     0
+                       arc-challenge   1176     1176               0                           0  1164
+                      bias_detection    228      228             228                         228     0
+             chinese-lantern-riddles     15       15              15                          15     0
+           chinese-remainder-theorem     14       14              14                          14     0
+chinese_ancient_masterpieces_dynasty     13       13              13                          13     0
+              chinese_ancient_poetry     20       20              20                          20     0
+                      chinese_chu_ci     11       11              11                          11     0
+                chinese_famous_novel     17       17              17                          17     0
+           chinese_hard_translations     15       15              15                          15     0
+                     chinese_homonym     18       18              18                          18     0
+  chinese_modern_poem_identification     17       17              17                          17     0
+                        chinese_poem     12       12              12                          12     0
+                    chinese_shi_jing     27       27              27                          27     0
+                     chinese_song_ci     11       11              11                          11     0
+               chinese_tang_poetries     30       30              30                          30     0
+                      chinese_zodiac    315      315             315                         315     0
+                           hellaswag   8033     8033               0                           0  8033
+                                mbpp    342      342             342                         342     0
+                                mmlu  11233    11233               0                           0 11233
+                          test-match      3        3               3                           3     0
+                          winogrande   1014     1014               0                           0  1014
+
+Accuracy under each condition (used prompts). Large condition-specific shifts, especially v2 under
+5-shot, mean the 5-shot D is not a clean replicate of the 0-shot D:
+    benchmark     n  acc_v1_0shot  acc_v1_5shot  acc_v2_0shot  acc_v2_5shot  mean_D_0shot  mean_D_5shot
+arc-challenge  1164         0.869         0.907         0.869         0.589         0.001        -0.318
+    hellaswag  8033         0.568         0.822         0.628         0.315         0.061        -0.508
+         mmlu 11233         0.656         0.528         0.628         0.572        -0.028         0.045
+   winogrande  1014         0.643         0.554         0.651         0.477         0.008        -0.077
+
+    benchmark          n  corr_D  corr_y_v1  corr_y_v2  n_either_nonzero  sign_agree  sign_agree_chance  var_D0  var_D5
+          ALL 21444.0000  0.0641     0.2603     0.3671        11730.0000      0.1175             0.0835  0.2162  0.4067
+arc-challenge  1164.0000  0.0868     0.6380     0.3554          437.0000      0.0824             0.0356  0.0834  0.2411
+    hellaswag  8033.0000  0.1123     0.3620     0.1868         5563.0000      0.1339             0.1045  0.3132  0.2998
+         mmlu 11233.0000  0.1306     0.2337     0.5047         5263.0000      0.1074             0.0620  0.1589  0.3768
+   winogrande  1014.0000 -0.0551     0.3339     0.3727          467.0000      0.0685             0.0711  0.1993  0.3337
+
+Reading as test-retest reliability: corr(D_0shot, D_5shot) = 0.064. If D = stable signal + independent noise, about 6% of var(D) is stable and about 94% looks like noise. CAVEAT: 5-shot is a different condition, not a pure replicate; real effect changes between conditions also lower the correlation, so this overstates the noise share (reliability is at least this). Here the condition shift is large (see the accuracy table: v2 drops sharply under 5-shot on hellaswag and arc-challenge while v1 rises), so the correlation is a loose lower bound, not a reliability estimate.
+
+==============================================================================
+3. Capability-profile headroom (dev, cross-fitted over the 5 dev folds)
+==============================================================================
+NOTE: the 8 non-Claude outcomes are NOT available for a new prompt at test time. These numbers are an
+UPPER BOUND on what a representation could learn from these signals, not an achievable test result.
+
+always-v1 0.6231  always-v2 0.6294  oracle 0.7341  mean D +0.0063  (dev n=22872; route to v2 if prediction > 0)
+model           features  oof_r2  route_acc  share_routed_v2  bottom10_D  bottom10_within_D
+ridge            a_bench  0.0085     0.6444           0.4347     -0.0345             0.0418
+ridge    b_bench+8models  0.0420     0.6626           0.5568     -0.1184            -0.1140
+ridge c_bench+difficulty  0.0275     0.6621           0.4870     -0.0800            -0.0979
+  gbm            a_bench  0.0085     0.6442           0.4387     -0.0358             0.0396
+  gbm    b_bench+8models  0.0541     0.6658           0.4320     -0.1674            -0.1201
+  gbm c_bench+difficulty  0.0358     0.6609           0.4733     -0.1180            -0.0970
+
+Paired bootstrap (2000 resamples of dev prompts, same resamples for all rows), 95% percentile CI:
+model                   comparison     metric    diff   ci_lo   ci_hi
+ridge    b_bench+8models - a_bench     oof_r2 +0.0335 +0.0286 +0.0385
+ridge    b_bench+8models - a_bench  route_acc +0.0183 +0.0146 +0.0219
+ridge    b_bench+8models - a_bench bottom10_D -0.0839 -0.1071 -0.0608
+ridge c_bench+difficulty - a_bench     oof_r2 +0.0190 +0.0158 +0.0222
+ridge c_bench+difficulty - a_bench  route_acc +0.0177 +0.0143 +0.0210
+ridge c_bench+difficulty - a_bench bottom10_D -0.0455 -0.0625 -0.0275
+  gbm    b_bench+8models - a_bench     oof_r2 +0.0456 +0.0387 +0.0520
+  gbm    b_bench+8models - a_bench  route_acc +0.0216 +0.0181 +0.0252
+  gbm    b_bench+8models - a_bench bottom10_D -0.1316 -0.1595 -0.1062
+  gbm c_bench+difficulty - a_bench     oof_r2 +0.0273 +0.0222 +0.0321
+  gbm c_bench+difficulty - a_bench  route_acc +0.0167 +0.0133 +0.0202
+  gbm c_bench+difficulty - a_bench bottom10_D -0.0822 -0.1075 -0.0581
+
+Top 10 ridge coefficients, (b) fit on all dev (alpha=31.6); target D = y_v2 - y_v1, features are 0/1, conditional on benchmark:
+                          feature    coef  is_model
+             bench=abstract2title +0.2198     False
+             bench=chinese_zodiac -0.1861     False
+        mistralai/mistral-7b-chat -0.1051      True
+                       bench=mbpp +0.1031     False
+           bench=accounting_audit -0.0984     False
+              bench=arc-challenge +0.0937     False
+                  bench=hellaswag +0.0906     False
+                 bench=winogrande +0.0900     False
+meta/code-llama-instruct-34b-chat -0.0789      True
+           bench=chinese_shi_jing -0.0782     False
+
+Model coefficients only:
+                          feature    coef  is_model
+        mistralai/mistral-7b-chat -0.1051      True
+meta/code-llama-instruct-34b-chat -0.0789      True
+            meta/llama-2-70b-chat -0.0725      True
+       WizardLM/WizardLM-13B-V1.2 -0.0493      True
+      mistralai/mixtral-8x7b-chat -0.0364      True
+               gpt-3.5-turbo-1106 +0.0122      True
+          zero-one-ai/Yi-34B-Chat +0.0096      True
+               gpt-4-1106-preview +0.0057      True
