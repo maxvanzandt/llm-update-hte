@@ -1,7 +1,7 @@
 Sanity checks: ALL PASS
 
 [PASS] oracle >= every router
-       min(oracle - acc) over 195 rows = +0.0841
+       min(oracle - acc) over 270 rows = +0.0836
 [PASS] always-v2 accuracy on test ≈ dev
        test 0.6249 vs dev 0.6294 (|diff| 0.0045 < 0.02); always-v1 test 0.6327 vs dev 0.6231
 [PASS] bench_mean DR sign [bench_mild]: hellaswag > 0, mmlu < 0
@@ -11,7 +11,7 @@ Sanity checks: ALL PASS
 [PASS] bench_mean DR sign [rand50]: hellaswag > 0, mmlu < 0
        mean tau_hat hellaswag +0.0607, mmlu -0.0244 (dev audit: hellaswag +0.055, mmlu -0.031)
 [PASS] rand50: bench_mean plug-in ≈ DR
-       |mean tau plug-in - DR| averaged over seeds 0.0002 (< 0.01); per-prompt mean |plug-in - DR| 0.0092 (< 0.03)
+       |mean tau plug-in - DR| averaged over seeds 0.0002 (< 0.01); per-prompt mean |plug-in - DR| 0.0107 (< 0.03)
 [PASS] bench_strong: plug-in const biased, DR const not (vs true dev ATE)
        true dev ATE +0.0063; mean tau (avg over seeds): plug-in const -0.0100 (bias -0.0163), DR const +0.0066 (bias +0.0003); need |plug-in bias| > 0.01 and > 2x |DR bias|. Per-seed bias plug-in [-0.0082, -0.0219, -0.0178, -0.0234, -0.0104], DR [0.0088, -0.006, -0.0008, -0.0063, 0.006]. (Test mean D is -0.0079; it differs from the dev ATE by test-sample noise, so it is not the bias reference.)
 [PASS] bench_mean DR bottom-10% D < overall mean D [bench_mild]

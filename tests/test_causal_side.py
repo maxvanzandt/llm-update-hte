@@ -153,3 +153,103 @@ def test_estimation_asserts_fire_on_test_y(tmp_path):
         estimate.estimate_config(g, "bench", cats)
     with pytest.raises(cio.LeakageError):          # paired columns smuggled into the frame
         cio.assert_dev_only(df.assign(y_v1=1))
+
+
+# ------------------------------------------------------------------ anchored learner
+def _bench_emb_data(n=3000, seed=0):
+    rng = np.random.default_rng(seed)
+    bench = np.array(["a", "b", "c"])[rng.integers(0, 3, n)]
+    df = pd.DataFrame(dict(prompt_id=[f"p{i:05d}" for i in range(n)], benchmark=bench, stratum=bench,
+                           fold=np.arange(n) % 5))
+    E = rng.normal(size=(n, 16))
+    psi = np.select([bench == "a", bench == "b"], [0.2, -0.1], 0.0) + 0.3 * E[:, 0] + rng.normal(0, 1, n)
+    return df, E, psi
+
+
+def test_anchored_lambda0_reproduces_benchmark_router_exactly():
+    df, E, psi = _bench_emb_data()
+    cats = {"benchmark": ["a", "b", "c"], "stratum": ["a", "b", "c"]}
+    dev, test = df.iloc[:2400], df.iloc[2400:]
+    B_dev, B_test = estimate.build_features("bench", dev, cats), estimate.build_features("bench", test, cats)
+    ref = estimate.fit_final(B_dev, psi[:2400], dev.fold.to_numpy()).predict(B_test)
+    tau, info = estimate.fit_anchored(B_dev, E[:2400], psi[:2400], dev.fold.to_numpy(), B_test, E[2400:],
+                                      lambdas=[0.0])
+    assert info["lam"] == 0.0
+    assert np.array_equal(tau, ref)                                  # exact, not approximate
+    # with signal in the embedding the CV picks lambda > 0 and beats lambda = 0 out of fold
+    tau2, info2 = estimate.fit_anchored(B_dev, E[:2400], psi[:2400], dev.fold.to_numpy(), B_test, E[2400:])
+    assert info2["lam"] > 0 and info2["cv_mse"] < info2["cv_mse_lambda0"]
+
+
+def test_anchored_end_to_end_lambda0_equals_bench_mean_dr(monkeypatch):
+    df, E, psi = _bench_emb_data(n=1000)
+    split = np.where(np.arange(1000) < 800, "dev", "test")
+    rng = np.random.default_rng(1)
+    g = df.assign(split=split, fold=np.where(split == "dev", df.fold, -1), setting="s", seed=260, method="bench_mean",
+                  T=rng.integers(0, 2, 1000), pi=0.5, mu_v1=0.5, mu_v2=0.5)
+    g["Y"] = pd.array(np.where(split == "dev", rng.integers(0, 2, 1000), np.nan), dtype="Float64")
+    emb = pd.DataFrame(E, index=df.prompt_id, columns=[f"emb_{i}" for i in range(E.shape[1])])
+    cats = {"benchmark": ["a", "b", "c"], "stratum": ["a", "b", "c"]}
+    ref, _ = estimate.estimate_config(g, "bench", cats)
+    ref = [r for r in ref if r.estimator.iat[0] == "dr"][0].tau_hat.to_numpy()
+    monkeypatch.setattr(estimate.fit_anchored, "__defaults__", ((0.0,), estimate.G_ALPHAS))
+    out, diag = estimate.estimate_config(g, "emb:x", cats, emb, final="anchored", label="emb:x")
+    assert diag[0]["lam"] == 0.0
+    assert np.array_equal(out[0].tau_hat.to_numpy(), ref)
+
+
+def test_ridge_path_matches_sklearn():
+    from sklearn.linear_model import Ridge
+    rng = np.random.default_rng(3)
+    X, Xt, r = rng.normal(size=(200, 5)) * 3 + 1, rng.normal(size=(20, 5)), rng.normal(size=200)
+    mu, sd = X.mean(0), X.std(0)
+    for a in (0.1, 10.0):
+        want = Ridge(alpha=a).fit((X - mu) / sd, r).predict((Xt - mu) / sd)
+        assert np.allclose(estimate.ridge_path(X, r, Xt, [a])[:, 0], want)
+
+
+# ------------------------------------------------------------------ heldout.py leakage
+def _handoff_files(tmp_path, test_y):
+    import heldout  # noqa: F401  (imports Quan's modules)
+    n = 100
+    ids = [f"q{i:03d}" for i in range(n)]
+    split = np.where(np.arange(n) < 80, "dev", "test")
+    fold = np.where(split == "dev", np.arange(n) % 5, -1)
+    prompts = pd.DataFrame(dict(prompt_id=ids, prompt=[f"text {i}" for i in range(n)],
+                                benchmark=np.where(np.arange(n) % 2, "a", "b")))
+    folds = pd.DataFrame(dict(prompt_id=ids, split=split, fold=fold))
+    T = np.arange(n) % 2
+    m = pd.DataFrame(dict(prompt_id=ids, split=split, fold=fold, stratum="s", benchmark=prompts.benchmark,
+                          setting="rand50", seed=260, T=T.astype("int8"), pi=0.5))
+    m["Y"] = pd.array(np.where(split == "dev", np.arange(n) % 3 == 0, test_y), dtype="Float64").astype("Int8") \
+        if test_y is not None else pd.array(np.where(split == "dev", (np.arange(n) % 3 == 0).astype(float), np.nan)).astype("Int8")
+    paths = {k: tmp_path / v for k, v in dict(p="prompts_for_rep.parquet", f="folds.csv", m="masked_for_quan.parquet").items()}
+    prompts.to_parquet(paths["p"]); folds.to_csv(paths["f"], index=False); m[cio.MASKED_COLS].to_parquet(paths["m"])
+    return paths
+
+
+def test_heldout_refuses_manifest_with_test_y(tmp_path):
+    import heldout
+    from src.nuisance.io import read_prompts
+    paths = _handoff_files(tmp_path, test_y=1.0)
+    with pytest.raises(cio.LeakageError):
+        heldout.load_dev_test(paths["m"], paths["f"], read_prompts(paths["p"]))
+
+
+def test_heldout_loader_gives_no_test_y_and_dev_only_fit_rows(tmp_path):
+    import heldout
+    from src.nuisance.io import read_prompts
+    paths = _handoff_files(tmp_path, test_y=None)
+    dev, test = heldout.load_dev_test(paths["m"], paths["f"], read_prompts(paths["p"]))
+    assert "Y" not in test.columns and (dev.split == "dev").all() and dev.Y.notna().all()
+    assert set(test.prompt_id).isdisjoint(dev.prompt_id)
+
+
+def test_heldout_refuses_paired_scores(tmp_path):
+    import heldout
+    from src.nuisance.io import read_prompts
+    paths = _handoff_files(tmp_path, test_y=None)
+    bad = tmp_path / "prompts_full.parquet"
+    pd.read_parquet(paths["m"]).to_parquet(bad)
+    with pytest.raises(cio.LeakageError):
+        heldout.load_dev_test(bad, paths["f"], read_prompts(paths["p"]))

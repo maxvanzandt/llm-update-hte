@@ -165,7 +165,7 @@ The predictions file must have exactly the section 4 columns, in order (`prompt_
 - test prompts only;
 - no use of the reserved name `bench_mean`.
 
-Their DR nuisance and final stage are the learner's own, not `estimate.py`'s shared ridge. As of 2026-11-30, `zoo_difficulty.py` (zoo MLP, BGE-M3) and `projection_diagnostics.py` (regularized ψ) write dev outputs only, with no test `tau_hat`.
+Their DR nuisance and final stage are the learner's own, not `estimate.py`'s shared ridge. `zoo_difficulty.py` and `projection_diagnostics.py` write dev outputs only. Their held-out τ̂ now comes from `src/heldout.py` (section 7).
 
 **Guards (`src/causal_io.py`):**
 - Estimation reads T, Y and pi only from `data/masked.parquet`, and test Y is nulled on load.
@@ -237,3 +237,47 @@ The implemented zoo learners predict difficulty from text in a separate stage. T
 - One row per kept prompt × setting × seed.
 - Dev rows hold the out-of-fold z, from the model that did not train on that fold. Test rows (fold −1) come from the model fit on all of dev.
 - Max uses these as final-stage features. `estimate.py --features emb:<file>` currently expects one embedding per `prompt_id`, so it will need a small extension to key on (prompt_id, setting, seed) before these files can plug in.
+
+---
+
+## 7. Held-out representation learners, text final stage, anchored learner (Max, 2026-11-30)
+
+Branch `max/heldout-and-anchored`. Quan's `src/nuisance/` and `scripts/` are imported unchanged, not modified.
+
+**Embedding files** (git-ignored, regenerate as shown):
+
+| file | contents | how |
+|---|---|---|
+| `data/emb_minilm512.parquet` | `prompt_id, emb_0…emb_383`, all 36,497 prompts | `python src/export_embeddings.py runs/real/cache512 data/emb_minilm512.parquet`. The cache comes from `python -m nuisance encode --max-tokens 512` (MiniLM @ `c9745ed…`, mean pooling, L2) and is verified by Quan's `load_cache` |
+| `data/emb_bgem3.parquet` | `prompt_id, emb_0…emb_1023` | **Not yet run.** The CPU estimate is about 5 h (97 s per 200 prompts), so it runs on SCF: `sbatch scf/bge_m3_embed.sh` (BGE-M3 @ `5617a9f…`, CLS pooling, L2, 512 tokens, weight SHA-256 checked) |
+
+**New code (Max):**
+- **`src/export_embeddings.py`:** encoder cache → embedding parquet.
+- **`src/heldout.py`:** test-set τ̂ for Quan's dev-only learners, mirroring `difficulty.py`'s fold == −1 branch.
+  - Fits on all of dev and predicts test. The ψ target is all-dev ψ with out-of-fold MiniLM `frozen` mu. Zoo labels are used on dev training rows only.
+  - It refuses a manifest that carries test Y, and refuses paired-score files.
+  - Validation: rerunning his ridge difficulty predictor through this path reproduces `difficulty.py`'s test `predicted_difficulty` exactly (max |diff| 0).
+- **`src/estimate.py`:** gains `--methods` (choose the nuisance methods), short embedding labels (`emb:<file stem>`), and `--final anchored`.
+- **`src/append_tau.py`:** checks and merges direct τ̂ files (section 5).
+
+**Method names in `data/tau_hat.parquet`:**
+
+| method | estimator | features | what |
+|---|---|---|---|
+| `benchmark_dr`, `minilm_ridge_dr`, `predicted_difficulty`, `psi_projection` | dr | as written by `difficulty.py` | Quan's `difficulty.py` held-out output, merged with `append_tau.py` |
+| `q_zoo_minilm` | dr | `bench_zoo_difficulty_minilm` | zoo-difficulty net (`zoo_mlp`) → `difficulty_effect`, held-out (`heldout.py`) |
+| `q_psi_small_l2_30` | dr | `bench_psi_projection_small` | regularized ψ projection (width 8, text L2 0.05), 30 epochs, held-out |
+| `q_psi_small_l2_early` | dr | `bench_psi_projection_small` | same, early-stopped epoch (see below) |
+| `bench_mean` | dr | `emb:emb_minilm512` | equal-footing text final stage: `bench_mean` nuisance, ridge of ψ on [MiniLM-512, benchmark one-hot] |
+| `bench_mean` | anchored | `emb:emb_minilm512` | benchmark-anchored learner (below) |
+
+- **Early stopping for `q_psi_small_l2_early`:** Quan's tuning-fold rule is `(i + 1) % n` for outer fold i. With test as outer position −1, that gives tuning fold 0. The epoch chosen on fold 0 is then read from the all-dev refit. Chosen epochs are in `results/heldout_psi_epochs.csv`.
+- **BGE-M3 rows** (`q_zoo_bge_m3`, `q_ridge_bge_m3`, emb/anchored on `emb:emb_bgem3`): pending the SCF embeddings. Then run `python src/heldout.py --encoder minilm=runs/real/cache512 --encoder bge_m3=<cache> --reference runs/real/zoo_0d03c1b/minilm512 --out <file>` followed by `append_tau.py`, and the `estimate.py` commands in `run_causal.sh`.
+
+**Anchored learner** (`estimate.py --features emb:<file> --final anchored`): τ̂(x) = m_b + λ·g(x).
+- **m_b** is the benchmark router itself: the bench one-hot `RidgeCV` used for `bench_mean` DR [bench]. So λ = 0 reproduces `bench_mean` DR [bench] exactly (tested).
+- **g** is a ridge of ψ − m_b on the standardized embedding.
+- **Tuning:** λ ∈ {0, 0.1, 0.25, 0.5, 1} and g's α ∈ 10^0…10^6 minimize out-of-fold ψ MSE over the 5 grouped dev folds, with m_b refit inside each fold. Ties go to the smaller λ.
+- **Output:** the chosen λ, α and the CV MSE vs λ = 0, per setting × seed, are in `results/anchored_lambda.csv`.
+
+**Results:** `results/eval_representations.csv` (focused per-world table), plus `eval_long.csv` and `eval_summary.csv`.

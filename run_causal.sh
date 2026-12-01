@@ -13,6 +13,13 @@ PY="${PYTHON:-python}"
 for feat in bench bench_subject; do
   "$PY" src/estimate.py --preds data/preds_dummy.parquet --features "$feat"
 done
+# text in the final stage, on the bench_mean nuisance (needs data/emb_minilm512.parquet; see HANDOFF section 7)
+for emb in data/emb_minilm512.parquet data/emb_bgem3.parquet; do
+  if [[ -f "$emb" ]]; then
+    "$PY" src/estimate.py --preds data/preds_dummy.parquet --methods bench_mean --features "emb:$emb"
+    "$PY" src/estimate.py --preds data/preds_dummy.parquet --methods bench_mean --features "emb:$emb" --final anchored
+  fi
+done
 if [[ -n "${PREDS:-}" ]]; then
   for feat in bench bench_subject ${EMB:+emb:$EMB}; do
     "$PY" src/estimate.py --preds "$PREDS" --features "$feat"
