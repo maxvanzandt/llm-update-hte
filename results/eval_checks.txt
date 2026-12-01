@@ -1,7 +1,7 @@
 Sanity checks: ALL PASS
 
 [PASS] oracle >= every router
-       min(oracle - acc) over 135 rows = +0.0845
+       min(oracle - acc) over 195 rows = +0.0841
 [PASS] always-v2 accuracy on test ≈ dev
        test 0.6249 vs dev 0.6294 (|diff| 0.0045 < 0.02); always-v1 test 0.6327 vs dev 0.6231
 [PASS] bench_mean DR sign [bench_mild]: hellaswag > 0, mmlu < 0

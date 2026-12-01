@@ -82,9 +82,9 @@ Record each encoder below:
 
 | encoder (`<encoder>` in filename) | model name / checkpoint | max length (tokens) | truncation side | pooling | normalization | dim | rows covered |
 |---|---|---|---|---|---|---|---|
-| `minilm` (`data/emb_minilm.parquet`) | `sentence-transformers/all-MiniLM-L6-v2` @ revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf` | 256, including special tokens | right | attention-mask mean | L2 | 384 | all 36,497 prompts in `prompts_for_rep` (each distinct text encoded once) |
+| `minilm` (`data/emb_minilm.parquet`) | `sentence-transformers/all-MiniLM-L6-v2` @ revision `c9745ed1d9f207416be6d2e6f8de32d1f16199bf` | 512, including special tokens (`--max-tokens 512`; the code default is 256) | right | attention-mask mean | L2 | 384 | all 36,497 prompts in `prompts_for_rep` (each distinct text encoded once) |
 
-Source: `src/nuisance/encoding.py` defaults (`python -m nuisance encode`). The encoder sees prompt text only, with no benchmark label. `BAAI/bge-m3` is supported as an alternative and defaults to CLS pooling.
+Source: `src/nuisance/encoding.py` (`python -m nuisance encode --max-tokens 512`), as used in `docs/REPRESENTATION_RUNS.md` (cache `runs/real/cache512`). The encoder sees prompt text only, with no benchmark label. `BAAI/bge-m3` is supported as an alternative and defaults to CLS pooling.
 
 ---
 
@@ -158,6 +158,14 @@ python src/evaluate.py
 ```
 
 The predictions file must have exactly the section 4 columns, in order (`prompt_id, fold, seed, setting, method, mu_v1, mu_v2`). It must cover every kept prompt (dev and test) for every setting × seed × method, and its folds must match `folds.csv`. `estimate.py` checks all of this. Results from several prediction files accumulate in `data/tau_hat.parquet`, keyed by (method, estimator, features), so method names must be unique across files. `bench_mean` is reserved for the reference router.
+
+**Learners that output τ̂ directly** (e.g. `src/nuisance/difficulty.py`, which writes `tau_hat.parquet`) skip `estimate.py`. Merge their test file with `python src/append_tau.py <tau_hat.parquet>`, then run `python src/evaluate.py`. `append_tau.py` checks:
+- the exact evaluator columns;
+- coverage of every test prompt for every setting × seed;
+- test prompts only;
+- no use of the reserved name `bench_mean`.
+
+Their DR nuisance and final stage are the learner's own, not `estimate.py`'s shared ridge. As of 2026-11-30, `zoo_difficulty.py` (zoo MLP, BGE-M3) and `projection_diagnostics.py` (regularized ψ) write dev outputs only, with no test `tau_hat`.
 
 **Guards (`src/causal_io.py`):**
 - Estimation reads T, Y and pi only from `data/masked.parquet`, and test Y is nulled on load.

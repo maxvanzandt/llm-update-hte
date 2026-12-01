@@ -14,6 +14,9 @@ dependencies:
   - scipy=1.17.1
   - huggingface_hub=2.5.0
   - pytest=9.2.0
+  # notebooks (notebooks/routerbench_eda.ipynb)
+  - matplotlib=3.11.2
+  - ipython=9.19.1
   # representation side (pip-only; CPU torch wheels)
   - pip:
       - --extra-index-url https://download.pytorch.org/whl/cpu
