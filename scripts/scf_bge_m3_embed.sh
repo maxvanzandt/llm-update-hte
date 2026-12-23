@@ -12,7 +12,7 @@
 # CPU estimate on the course machine: ~5 h (97 s per 200 prompts), hence the GPU job.
 #
 # Usage (from the repo root on SCF, stat260proj env with CUDA torch active):
-#   sbatch scf/bge_m3_embed.sh            # encode + export
+#   sbatch scripts/scf_bge_m3_embed.sh            # encode + export
 # Outputs (git-ignored): runs/real/cache_bge_m3_512/  and  data/emb_bgem3.parquet
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-$PWD}"

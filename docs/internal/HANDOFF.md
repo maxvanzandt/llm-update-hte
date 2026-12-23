@@ -203,7 +203,7 @@ Definitions:
 
 ## 6. Learned representations
 
-[Representation runs](REPRESENTATION_RUNS.md) lists the implemented ψ projection, predicted zoo difficulty, early-stopping diagnostics and encoder comparisons.
+[Representation runs](../REPRESENTATION_RUNS.md) lists the implemented ψ projection, predicted zoo difficulty, early-stopping diagnostics and encoder comparisons.
 
 The initial ψ and difficulty fits follow the existing fold contract:
 - Dev predictions are out-of-fold: fold k comes from a fit on the other dev folds.

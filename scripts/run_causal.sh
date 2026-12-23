@@ -3,10 +3,10 @@
 # Run from the repo root with the stat260proj env active (or set PYTHON).
 # Prereqs: python src/audit.py && python src/mask.py  (data/masked.parquet, data/prompts_full.parquet)
 #
-#   bash run_causal.sh                         # dummy predictors end to end
-#   PREDS=data/preds_quan.parquet bash run_causal.sh   # also estimate from Quan's predictions
+#   bash scripts/run_causal.sh                       # dummy predictors end to end
+#   PREDS=data/preds_quan.parquet bash scripts/run_causal.sh   # also estimate from Quan's predictions
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 PY="${PYTHON:-python}"
 
 "$PY" src/dummy_predict.py

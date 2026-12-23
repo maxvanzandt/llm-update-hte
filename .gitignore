@@ -223,12 +223,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 # STAT 260 project
-# data/ is ignored except the files Quan gets via git (paired scores and masked.parquet stay out)
+# data/ is ignored except the published split; everything else is regenerated from RouterBench
 data/*
-!data/prompts_for_rep.parquet
 !data/folds.csv
-!data/masked_for_quan.parquet
-!data/zoo_labels_dev.parquet
 /inputs/
 /runs/
 *.pkl

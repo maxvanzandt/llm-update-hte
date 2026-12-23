@@ -16,7 +16,7 @@ Columns: `prompt_id, fold, seed, method, mu_v1, mu_v2`.
 ## Rules
 - Data stays out of git (`data/`, `*.pkl`, `*.parquet`, `*.npy` are ignored).
 - Seed 260.
-- Code lives in `src/`.
+- Reusable code lives in `src/`; each experiment's driver script lives in `experiments/<name>/` and imports from `src/`.
 - Code help only; interpretation and write-up are ours.
 - Whenever you install, upgrade or remove a package, or add a new import in src/, update environment.yml and requirements.txt with pinned versions in the same commit. Never commit code that imports something missing from them. This applies to both Max and Quan.
 
