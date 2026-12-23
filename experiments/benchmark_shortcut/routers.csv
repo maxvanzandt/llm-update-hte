@@ -3,3 +3,6 @@ best_single,0.8203917453655124,0.0018532721231199721,always gpt-4-1106-preview,
 oracle,0.9552291010842953,0.0001396130521161245,any model correct; cheapest correct model's cost,
 true_label,0.8210912906610703,0.0018125054564533056,best dev model per true benchmark,
 svm,0.8210912906610703,0.0018125054564533056,best dev model per SVM-predicted benchmark (clf acc 1.0000),1.0
+knn,0.8240643581671914,0.0015334974816369358,"lambda=0, k=100",
+logreg,0.8237145855194123,0.001616521081497027,"lambda=0, MiniLM",
+logreg_bench,0.8256383350821965,0.0015842437313746066,"lambda=0, MiniLM + benchmark one-hots",
