@@ -23,7 +23,7 @@ are re-scored with the same rule, and nothing above is rewritten. Writes
 
 With --headroom-test, instead: the measured-difficulty headroom rules (src/headroom_breakdown.py),
 fit on all of dev, are applied to test. Writes results/diagnostics/headroom_test*.csv,
-headroom_test.md, difficulty_bins.csv and difficulty_bins.png. Nothing above is rewritten.
+headroom_test.md, difficulty_levels.csv and difficulty_levels.png. Nothing above is rewritten.
 """
 
 from __future__ import annotations
@@ -353,59 +353,72 @@ def decisions(tau_path: Path, paired_path: Path, results: Path, table: Path, out
     print("\n".join(lines))
 
 
-def difficulty_bins(frame: pd.DataFrame, split: str, benches=("hellaswag", "mmlu"), q: int = 5) -> pd.DataFrame:
-    """Quintiles of measured difficulty within each benchmark (equal-size bins by rank; ties in the
-    9-valued difficulty broken by a fixed random key, seed 260), with mean D and a normal 95% CI."""
+MIN_LEVEL_N = 20
+
+
+def difficulty_levels(frame: pd.DataFrame, split: str, benches=("hellaswag", "mmlu")) -> pd.DataFrame:
+    """Mean D at each of the 9 measured-difficulty levels (k of the 8 other models wrong), with a
+    normal 95% CI (mean ± 1.96 SE; reported only for n >= MIN_LEVEL_N)."""
     rows = []
     for b in benches:
         g = frame[frame.benchmark == b]
-        key = np.random.default_rng(cio.SEED).random(len(g))
-        rank = np.lexsort((key, g.difficulty.to_numpy())).argsort()
-        bins = rank * q // len(g)
-        for k in range(q):
-            m = bins == k
-            d, x = g.D.to_numpy()[m], g.difficulty.to_numpy()[m]
-            se = d.std(ddof=1) / np.sqrt(len(d))
-            rows.append(dict(split=split, benchmark=b, quintile=k + 1, n=int(m.sum()),
-                             difficulty_mean=x.mean(), difficulty_min=x.min(), difficulty_max=x.max(),
-                             mean_D=d.mean(), se=se, ci_lo=d.mean() - 1.96 * se, ci_hi=d.mean() + 1.96 * se,
-                             share_v2_only=(d > 0).mean(), share_v1_only=(d < 0).mean()))
+        k = np.rint(g.difficulty.to_numpy() * 8).astype(int)
+        for lev in range(9):
+            d = g.D.to_numpy()[k == lev]
+            n = len(d)
+            se = d.std(ddof=1) / np.sqrt(n) if n >= MIN_LEVEL_N else np.nan
+            rows.append(dict(split=split, benchmark=b, n_wrong_of_8=lev, difficulty=lev / 8, n=n,
+                             mean_D=d.mean() if n else np.nan, se=se,
+                             ci_lo=d.mean() - 1.96 * se if n >= MIN_LEVEL_N else np.nan,
+                             ci_hi=d.mean() + 1.96 * se if n >= MIN_LEVEL_N else np.nan,
+                             share_v2_only=(d > 0).mean() if n else np.nan,
+                             share_v1_only=(d < 0).mean() if n else np.nan))
     return pd.DataFrame(rows)
 
 
-def plot_difficulty_bins(bins: pd.DataFrame, path: Path) -> None:
+def plot_difficulty_levels(lv: pd.DataFrame, path: Path) -> None:
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     colors = {"dev": "#257de0", "test": "#f47230"}           # categorical slots 1-2 (validated)
     names = {"hellaswag": "HellaSwag", "mmlu": "MMLU"}
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
-    for ax, (b, g) in zip(axes, bins.groupby("benchmark", sort=True)):
-        ax.axhline(0, color="#666666", lw=1)
+    ink, muted, grid = "#191919", "#666666", "#e5e5e5"
+    fig, axes = plt.subplots(2, 2, figsize=(10, 6.2), sharex=True, sharey="row",
+                             gridspec_kw=dict(height_ratios=[3, 1.2]))
+    omitted = []
+    for j, (b, g) in enumerate(lv.groupby("benchmark", sort=True)):
+        top, bot = axes[0, j], axes[1, j]
+        top.axhline(0, color=muted, lw=1)
         for i, (split, h) in enumerate(g.groupby("split", sort=True)):
-            x = h.quintile + (i - 0.5) * 0.16
-            ax.errorbar(x, h.mean_D, yerr=[h.mean_D - h.ci_lo, h.ci_hi - h.mean_D], fmt="o", ms=7,
-                        color=colors[split], ecolor=colors[split], elinewidth=2, capsize=0,
-                        mec="white", mew=1.5, label=f"{split} (n per bin ≈ {int(h.n.median())})")
-        lab = g[g.split == "dev"].sort_values("quintile")
-        ax.set_xticks(lab.quintile)
-        ax.set_xticklabels([f"Q{r.quintile}\n{r.difficulty_min:.2f}–{r.difficulty_max:.2f}"
-                            for r in lab.itertuples()], fontsize=8, color="#191919")
-        ax.set_title(names.get(b, b), fontsize=11, color="#191919")
-        ax.set_xlabel("measured-difficulty quintile (dev range)", fontsize=9, color="#666666")
-        ax.grid(axis="y", color="#e5e5e5", lw=0.8)
-        ax.set_axisbelow(True)
-        for sp in ["top", "right"]:
-            ax.spines[sp].set_visible(False)
-        for sp in ["left", "bottom"]:
-            ax.spines[sp].set_color("#999999")
-        ax.tick_params(colors="#666666", labelsize=8)
-    axes[0].set_ylabel("mean D = Y(v2) − Y(v1)   (95% CI)", fontsize=9, color="#666666")
-    axes[0].legend(fontsize=8, frameon=False, loc="upper left")
-    fig.suptitle("Claude v2 − v1 by measured difficulty (1 − mean of 8 other models' correctness)",
-                 fontsize=11, color="#191919")
-    fig.tight_layout()
+            off = (i - 0.5) * 0.22
+            ok = h.n >= MIN_LEVEL_N
+            omitted += [f"{names[b]} {r.n_wrong_of_8}/8 {split} (n={r.n})" for r in h[~ok].itertuples()]
+            hh = h[ok]
+            top.errorbar(hh.n_wrong_of_8 + off, hh.mean_D, yerr=[hh.mean_D - hh.ci_lo, hh.ci_hi - hh.mean_D],
+                         fmt="o", ms=6.5, color=colors[split], ecolor=colors[split], elinewidth=2, capsize=0,
+                         mec="white", mew=1.5, label=split)
+            bot.bar(h.n_wrong_of_8 + off, h.n, width=0.2, color=colors[split], label=split)
+        top.set_title(names[b], fontsize=11, color=ink)
+        bot.set_xticks(range(9))
+        bot.set_xticklabels([f"{k}/8" for k in range(9)], fontsize=8)
+        bot.set_xlabel("measured difficulty: other models wrong (of 8)", fontsize=9, color=muted)
+        for ax in (top, bot):
+            ax.grid(axis="y", color=grid, lw=0.8)
+            ax.set_axisbelow(True)
+            for sp in ["top", "right"]:
+                ax.spines[sp].set_visible(False)
+            for sp in ["left", "bottom"]:
+                ax.spines[sp].set_color("#999999")
+            ax.tick_params(colors=muted, labelsize=8)
+    axes[0, 0].set_ylabel("mean D = Y(v2) − Y(v1)\n(95% CI)", fontsize=9, color=muted)
+    axes[1, 0].set_ylabel("prompts", fontsize=9, color=muted)
+    axes[0, 0].legend(fontsize=8, frameon=False, loc="upper left")
+    fig.suptitle("Claude v2 − v1 by measured difficulty", fontsize=11, color=ink)
+    note = f"Levels with n < {MIN_LEVEL_N} are not plotted"
+    note += f": {', '.join(omitted)}." if omitted else "."
+    fig.text(0.01, 0.005, note, fontsize=7, color=muted, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
     fig.savefig(path, dpi=150)
     plt.close(fig)
 
@@ -462,9 +475,9 @@ def headroom_test(paired_path: Path, results: Path) -> None:
     bd.to_csv(diag / "headroom_test_breakdown.csv", index=False)
     dd.to_csv(diag / "headroom_test_switch_difficulty.csv", index=False)
 
-    bins = pd.concat([difficulty_bins(dev, "dev"), difficulty_bins(test, "test")], ignore_index=True)
-    bins.to_csv(diag / "difficulty_bins.csv", index=False)
-    plot_difficulty_bins(bins, diag / "difficulty_bins.png")
+    lv = pd.concat([difficulty_levels(dev, "dev"), difficulty_levels(test, "test")], ignore_index=True)
+    lv.to_csv(diag / "difficulty_levels.csv", index=False)
+    plot_difficulty_levels(lv, diag / "difficulty_levels.png")
 
     devbd = pd.read_csv(diag / "headroom_breakdown.csv")
     a = summ.iloc[0]
@@ -495,17 +508,21 @@ def headroom_test(paired_path: Path, results: Path) -> None:
     L += ["", "Switched vs unswitched measured difficulty within benchmark (test; weighted by switched "
           f"count): v1→v2 {pooled(dd, 'v1->v2'):+.3f}, v2→v1 {pooled(dd, 'v2->v1'):+.3f}. Per benchmark: "
           "`headroom_test_switch_difficulty.csv`.", "",
-          "## Mean D by measured-difficulty quintile (`difficulty_bins.png`, `difficulty_bins.csv`)", "",
-          "Quintiles are formed within each benchmark and split, equal-size by rank; difficulty takes only 9 "
-          "values, so ties at bin edges are broken by a fixed random key (seed 260). CIs are normal "
-          "(mean ± 1.96 SE).", "",
-          "| benchmark | quintile | dev difficulty range | dev mean D [95% CI] | test difficulty range | test mean D [95% CI] |",
-          "|---|---:|---|---|---|---|"]
-    for (b, k), h in bins.groupby(["benchmark", "quintile"]):
+          "## Mean D by measured-difficulty level (`difficulty_levels.png`, `difficulty_levels.csv`)", "",
+          "Measured difficulty takes 9 values (k of the 8 other models wrong). CIs are normal (mean ± 1.96 SE), "
+          f"given for n >= {MIN_LEVEL_N}.", "",
+          "| benchmark | other models wrong | dev n | dev mean D [95% CI] | test n | test mean D [95% CI] |",
+          "|---|---:|---:|---|---:|---|"]
+
+    def cell(r):
+        if r.n == 0:
+            return "–"
+        if r.n < MIN_LEVEL_N:
+            return f"{r.mean_D:+.3f} (n too small)"
+        return f"{r.mean_D:+.3f} [{r.ci_lo:+.3f}, {r.ci_hi:+.3f}]"
+    for (b, k), h in lv.groupby(["benchmark", "n_wrong_of_8"]):
         dv, ts = h[h.split == "dev"].iloc[0], h[h.split == "test"].iloc[0]
-        L.append(f"| {b} | Q{k} | {dv.difficulty_min:.3f}–{dv.difficulty_max:.3f} | {dv.mean_D:+.3f} "
-                 f"[{dv.ci_lo:+.3f}, {dv.ci_hi:+.3f}] | {ts.difficulty_min:.3f}–{ts.difficulty_max:.3f} | "
-                 f"{ts.mean_D:+.3f} [{ts.ci_lo:+.3f}, {ts.ci_hi:+.3f}] |")
+        L.append(f"| {b} | {k}/8 | {dv.n} | {cell(dv)} | {ts.n} | {cell(ts)} |")
     L.append("")
     (diag / "headroom_test.md").write_text("\n".join(L))
     print("\n".join(L))
