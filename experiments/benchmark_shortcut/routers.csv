@@ -1,0 +1,5 @@
+router,test_acc,test_cost,note,svm_benchmark_clf_acc
+best_single,0.8203917453655124,0.0018532721231199721,always gpt-4-1106-preview,
+oracle,0.9552291010842953,0.0001396130521161245,any model correct; cheapest correct model's cost,
+true_label,0.8210912906610703,0.0018125054564533056,best dev model per true benchmark,
+svm,0.8210912906610703,0.0018125054564533056,best dev model per SVM-predicted benchmark (clf acc 1.0000),1.0

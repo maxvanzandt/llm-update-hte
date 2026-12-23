@@ -2,6 +2,7 @@
 
     from routerbench import load_routerbench
     df = load_routerbench()        # 28,590 rows: prompt_id, split, fold, eval_name, benchmark, prompt, 11 models
+    df, cost = load_routerbench(with_cost=True)   # cost: same rows, one column per model (USD/prompt)
 
 Reads data/routerbench_0shot.pkl (never downloads) and restricts it to the prompts in
 data/folds.csv, reusing that file's dev/test split and dev folds (0-4; test = -1).
@@ -30,7 +31,12 @@ def model_columns(cols) -> list[str]:
     return [c for c in cols if "|" not in c and c not in META]
 
 
-def load_routerbench(pkl: Path = PKL, folds: Path = FOLDS) -> pd.DataFrame:
+COST_SUFFIX = "|total_cost"
+
+
+def load_routerbench(pkl: Path = PKL, folds: Path = FOLDS, with_cost: bool = False):
+    """Scores frame; with with_cost=True, (scores, cost) where cost has the same row order and
+    index as scores and one column per model, from the pickle's '<model>|total_cost' (USD)."""
     if not pkl.is_file():
         raise FileNotFoundError(f"{pkl} not found; this loader does not download")
     raw = pd.read_pickle(pkl)
@@ -43,7 +49,8 @@ def load_routerbench(pkl: Path = PKL, folds: Path = FOLDS) -> pd.DataFrame:
 
     raw = raw.assign(prompt_id=raw["sample_id"].astype(str))
     assert raw.prompt_id.is_unique
-    df = f.merge(raw[["prompt_id", "eval_name", "prompt", *models]],
+    cost_cols = [m + COST_SUFFIX for m in models] if with_cost else []
+    df = f.merge(raw[["prompt_id", "eval_name", "prompt", *models, *cost_cols]],
                  on="prompt_id", how="left", validate="one_to_one", indicator=True)
     missing = int((df.pop("_merge") != "both").sum())
     assert missing == 0, f"{missing} fold prompt_ids not in {pkl.name}"
@@ -55,13 +62,20 @@ def load_routerbench(pkl: Path = PKL, folds: Path = FOLDS) -> pd.DataFrame:
 
     df["benchmark"] = df["eval_name"].where(~df["eval_name"].str.startswith("mmlu-"), "mmlu")
     cols = ["prompt_id", "split", "fold", "eval_name", "benchmark", "prompt", *models]
-    return df[cols].sort_values("prompt_id").reset_index(drop=True)
+    df = df.sort_values("prompt_id").reset_index(drop=True)
+    if not with_cost:
+        return df[cols]
+    cost = df[cost_cols].rename(columns=lambda c: c.removesuffix(COST_SUFFIX)).astype(float)
+    assert cost.notna().all().all() and (cost > 0).all().all(), "missing or non-positive cost"
+    return df[cols], cost
 
 
 if __name__ == "__main__":
-    d = load_routerbench()
+    d, c = load_routerbench(with_cost=True)
     m = model_columns(d.columns)
     print(f"{len(d)} prompts x {len(m)} models; split {d.split.value_counts().to_dict()}; "
           f"dev folds {d[d.split == 'dev'].fold.value_counts().sort_index().to_dict()}")
     print("accuracy (dev):")
     print(d.loc[d.split == "dev", m].mean().sort_values(ascending=False).round(3).to_string())
+    print("mean cost per prompt, USD (dev):")
+    print(c[(d.split == "dev").to_numpy()].mean().sort_values(ascending=False).map("{:.6f}".format).to_string())
