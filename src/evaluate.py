@@ -20,6 +20,10 @@ are re-scored with the same rule, and nothing above is rewritten. Writes
   data/router_decisions_test.parquet   per-prompt decision (chose_v2) per router x setting x seed
   results/diagnostics/router_decisions.csv / router_decisions.md   counts by D cell, averaged over
                                        the 3 settings x 5 seeds, plus always-v1/v2 and oracle
+
+With --headroom-test, instead: the measured-difficulty headroom rules (src/headroom_breakdown.py),
+fit on all of dev, are applied to test. Writes results/diagnostics/headroom_test*.csv,
+headroom_test.md, difficulty_bins.csv and difficulty_bins.png. Nothing above is rewritten.
 """
 
 from __future__ import annotations
@@ -349,6 +353,164 @@ def decisions(tau_path: Path, paired_path: Path, results: Path, table: Path, out
     print("\n".join(lines))
 
 
+def difficulty_bins(frame: pd.DataFrame, split: str, benches=("hellaswag", "mmlu"), q: int = 5) -> pd.DataFrame:
+    """Quintiles of measured difficulty within each benchmark (equal-size bins by rank; ties in the
+    9-valued difficulty broken by a fixed random key, seed 260), with mean D and a normal 95% CI."""
+    rows = []
+    for b in benches:
+        g = frame[frame.benchmark == b]
+        key = np.random.default_rng(cio.SEED).random(len(g))
+        rank = np.lexsort((key, g.difficulty.to_numpy())).argsort()
+        bins = rank * q // len(g)
+        for k in range(q):
+            m = bins == k
+            d, x = g.D.to_numpy()[m], g.difficulty.to_numpy()[m]
+            se = d.std(ddof=1) / np.sqrt(len(d))
+            rows.append(dict(split=split, benchmark=b, quintile=k + 1, n=int(m.sum()),
+                             difficulty_mean=x.mean(), difficulty_min=x.min(), difficulty_max=x.max(),
+                             mean_D=d.mean(), se=se, ci_lo=d.mean() - 1.96 * se, ci_hi=d.mean() + 1.96 * se,
+                             share_v2_only=(d > 0).mean(), share_v1_only=(d < 0).mean()))
+    return pd.DataFrame(rows)
+
+
+def plot_difficulty_bins(bins: pd.DataFrame, path: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    colors = {"dev": "#257de0", "test": "#f47230"}           # categorical slots 1-2 (validated)
+    names = {"hellaswag": "HellaSwag", "mmlu": "MMLU"}
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.2), sharey=True)
+    for ax, (b, g) in zip(axes, bins.groupby("benchmark", sort=True)):
+        ax.axhline(0, color="#666666", lw=1)
+        for i, (split, h) in enumerate(g.groupby("split", sort=True)):
+            x = h.quintile + (i - 0.5) * 0.16
+            ax.errorbar(x, h.mean_D, yerr=[h.mean_D - h.ci_lo, h.ci_hi - h.mean_D], fmt="o", ms=7,
+                        color=colors[split], ecolor=colors[split], elinewidth=2, capsize=0,
+                        mec="white", mew=1.5, label=f"{split} (n per bin ≈ {int(h.n.median())})")
+        lab = g[g.split == "dev"].sort_values("quintile")
+        ax.set_xticks(lab.quintile)
+        ax.set_xticklabels([f"Q{r.quintile}\n{r.difficulty_min:.2f}–{r.difficulty_max:.2f}"
+                            for r in lab.itertuples()], fontsize=8, color="#191919")
+        ax.set_title(names.get(b, b), fontsize=11, color="#191919")
+        ax.set_xlabel("measured-difficulty quintile (dev range)", fontsize=9, color="#666666")
+        ax.grid(axis="y", color="#e5e5e5", lw=0.8)
+        ax.set_axisbelow(True)
+        for sp in ["top", "right"]:
+            ax.spines[sp].set_visible(False)
+        for sp in ["left", "bottom"]:
+            ax.spines[sp].set_color("#999999")
+        ax.tick_params(colors="#666666", labelsize=8)
+    axes[0].set_ylabel("mean D = Y(v2) − Y(v1)   (95% CI)", fontsize=9, color="#666666")
+    axes[0].legend(fontsize=8, frameon=False, loc="upper left")
+    fig.suptitle("Claude v2 − v1 by measured difficulty (1 − mean of 8 other models' correctness)",
+                 fontsize=11, color="#191919")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+
+
+def headroom_test(paired_path: Path, results: Path) -> None:
+    from diagnostics import OTHERS, load_dev                 # lazy: diagnostics imports this module
+    from headroom_breakdown import design, fit_rules, measured_difficulty, pooled, switch_tables
+
+    truth = cio.load_paired_test(paired_path)
+    oth = pd.read_parquet(paired_path, columns=["prompt_id", "split", *OTHERS], filters=[("split", "==", "test")])
+    oth["prompt_id"] = oth["prompt_id"].astype(str)
+    test = truth.merge(oth.drop(columns="split"), on="prompt_id", how="left", validate="one_to_one")
+    assert test[OTHERS].notna().all().all() and test[OTHERS].isin([0, 1]).all().all()
+    test["D"] = (test.y_v2 - test.y_v1).astype(float)
+    test["difficulty"] = measured_difficulty(test)
+
+    dev = load_dev()
+    dev["difficulty"] = measured_difficulty(dev)
+    benches, ra, rc = fit_rules(dev)
+    bench = test.benchmark.to_numpy()
+    assert set(bench) <= set(benches), "test benchmark not seen on dev"
+    va = ra.predict(design(bench, benches)) > 0
+    vc = rc.predict(design(bench, benches, test.difficulty.to_numpy())) > 0
+    y1, y2, D = test.y_v1.to_numpy(float), test.y_v2.to_numpy(float), test.D.to_numpy()
+    ca, cc = np.where(va, y2, y1), np.where(vc, y2, y1)
+    N = len(D)
+
+    # paired bootstrap over test prompts
+    rng = np.random.default_rng([cio.SEED, 4])
+    idx = rng.integers(0, N, size=(N_BOOT, N))
+    counts = np.bincount((idx + np.arange(N_BOOT)[:, None] * N).ravel(),
+                         minlength=N_BOOT * N).reshape(N_BOOT, N).astype(np.int32)
+    del idx
+    grp = np.where(np.isin(bench, ["hellaswag", "mmlu"]), bench, "rest")
+    summ = []
+    for g in ["all", "hellaswag", "mmlu", "rest"]:
+        m = np.ones(N, bool) if g == "all" else grp == g
+        diff = np.where(m, cc - ca, 0.0)
+        boot = (counts @ diff) / (counts @ m.astype(float))          # within-group gain per resample
+        bc = counts @ np.where(m, cc - ca, 0.0) / N                 # contribution to overall gain
+        summ.append(dict(group=g, n=int(m.sum()), acc_benchmark_rule=ca[m].mean(),
+                         acc_difficulty_rule=cc[m].mean(), gain_pp=100 * (cc[m] - ca[m]).mean(),
+                         gain_lo_pp=100 * np.quantile(boot, 0.025), gain_hi_pp=100 * np.quantile(boot, 0.975),
+                         contribution_pp=100 * diff.sum() / N,
+                         contribution_lo_pp=100 * np.quantile(bc, 0.025),
+                         contribution_hi_pp=100 * np.quantile(bc, 0.975)))
+    summ = pd.DataFrame(summ)
+    summ["always_v1"], summ["always_v2"], summ["oracle"] = y1.mean(), y2.mean(), np.maximum(y1, y2).mean()
+    summ["difficulty_coef"], summ["alpha_bench"], summ["alpha_difficulty"] = rc.coef_[-1], ra.alpha_, rc.alpha_
+
+    _, bd, dd = switch_tables(bench, D, test.difficulty.to_numpy(), va, vc, y1, y2)
+    diag = results / "diagnostics"
+    summ.to_csv(diag / "headroom_test.csv", index=False)
+    bd.to_csv(diag / "headroom_test_breakdown.csv", index=False)
+    dd.to_csv(diag / "headroom_test_switch_difficulty.csv", index=False)
+
+    bins = pd.concat([difficulty_bins(dev, "dev"), difficulty_bins(test, "test")], ignore_index=True)
+    bins.to_csv(diag / "difficulty_bins.csv", index=False)
+    plot_difficulty_bins(bins, diag / "difficulty_bins.png")
+
+    devbd = pd.read_csv(diag / "headroom_breakdown.csv")
+    a = summ.iloc[0]
+    L = ["# Measured-difficulty headroom on test", "",
+         f"Made by `python src/evaluate.py --headroom-test`. Both ridge rules from `src/headroom_breakdown.py` "
+         f"(benchmark one-hots, and the same + measured difficulty = 1 − mean of the 8 non-Claude models' "
+         f"outcomes) are fit once on all {len(dev)} dev prompts and applied to the {N} test prompts; route to "
+         "v2 if the predicted D > 0. Measured difficulty uses the other models' grades on the prompt itself, "
+         "so this remains an upper bound, not a deployable router. "
+         f"Fitted difficulty coefficient {a.difficulty_coef:+.3f} (ridge alpha {a.alpha_difficulty:.3g}).", "",
+         f"Test reference points: always-v1 {a.always_v1:.4f}, always-v2 {a.always_v2:.4f}, oracle {a.oracle:.4f}.",
+         "", "| group | n | benchmark rule | + difficulty | gain (pp) [95% CI] | contribution to overall (pp) [95% CI] |",
+         "|---|---:|---:|---:|---|---|"]
+    for r in summ.itertuples():
+        L.append(f"| {r.group} | {r.n} | {r.acc_benchmark_rule:.4f} | {r.acc_difficulty_rule:.4f} | "
+                 f"{r.gain_pp:+.2f} [{r.gain_lo_pp:+.2f}, {r.gain_hi_pp:+.2f}] | "
+                 f"{r.contribution_pp:+.2f} [{r.contribution_lo_pp:+.2f}, {r.contribution_hi_pp:+.2f}] |")
+    L += ["", f"Paired bootstrap: {N_BOOT} resamples of test prompts (seed [260, 4]), percentile CIs.", "",
+          "## Switches relative to the benchmark rule (test; dev out-of-fold in brackets)", "",
+          "| group | switch | switched | fixed | introduced | D=0 | net | contribution (pp) |",
+          "|---|---|---:|---:|---:|---:|---:|---:|"]
+    devk = devbd.set_index(["group", "switch"])
+    for r in bd.itertuples():
+        dv = devk.loc[(r.group, r.switch)]
+        L.append(f"| {r.group} | {r.switch} | {r.n_switched} ({r.share_of_group:.1%}) [{int(dv.n_switched)}] | "
+                 f"{r.fixed} [{int(dv.fixed)}] | {r.introduced} [{int(dv.introduced)}] | {r.no_change} | "
+                 f"{r.net:+d} [{int(dv.net):+d}] | {r.contribution_pp:+.2f} [{dv.contribution_pp:+.2f}] |")
+    L += ["", "Switched vs unswitched measured difficulty within benchmark (test; weighted by switched "
+          f"count): v1→v2 {pooled(dd, 'v1->v2'):+.3f}, v2→v1 {pooled(dd, 'v2->v1'):+.3f}. Per benchmark: "
+          "`headroom_test_switch_difficulty.csv`.", "",
+          "## Mean D by measured-difficulty quintile (`difficulty_bins.png`, `difficulty_bins.csv`)", "",
+          "Quintiles are formed within each benchmark and split, equal-size by rank; difficulty takes only 9 "
+          "values, so ties at bin edges are broken by a fixed random key (seed 260). CIs are normal "
+          "(mean ± 1.96 SE).", "",
+          "| benchmark | quintile | dev difficulty range | dev mean D [95% CI] | test difficulty range | test mean D [95% CI] |",
+          "|---|---:|---|---|---|---|"]
+    for (b, k), h in bins.groupby(["benchmark", "quintile"]):
+        dv, ts = h[h.split == "dev"].iloc[0], h[h.split == "test"].iloc[0]
+        L.append(f"| {b} | Q{k} | {dv.difficulty_min:.3f}–{dv.difficulty_max:.3f} | {dv.mean_D:+.3f} "
+                 f"[{dv.ci_lo:+.3f}, {dv.ci_hi:+.3f}] | {ts.difficulty_min:.3f}–{ts.difficulty_max:.3f} | "
+                 f"{ts.mean_D:+.3f} [{ts.ci_lo:+.3f}, {ts.ci_hi:+.3f}] |")
+    L.append("")
+    (diag / "headroom_test.md").write_text("\n".join(L))
+    print("\n".join(L))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tau", type=Path, default=cio.DATA / "tau_hat.parquet")
@@ -358,8 +520,12 @@ if __name__ == "__main__":
                     help="only re-score the Table 2 routers and save per-prompt decisions (see docstring)")
     ap.add_argument("--table", type=Path, default=cio.RESULTS / "eval_representations.csv")
     ap.add_argument("--decisions-out", type=Path, default=cio.DATA / "router_decisions_test.parquet")
+    ap.add_argument("--headroom-test", action="store_true",
+                    help="apply the dev-fit measured-difficulty headroom rules to test (see docstring)")
     a = ap.parse_args()
-    if a.decisions:
+    if a.headroom_test:
+        headroom_test(a.paired, a.results)
+    elif a.decisions:
         decisions(a.tau, a.paired, a.results, a.table, a.decisions_out)
     else:
         main(a.tau, a.paired, a.results)
