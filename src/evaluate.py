@@ -14,6 +14,12 @@ Per setting x seed x method x estimator x features (test prompts only, D = y_v2 
                      every row: 95% percentile CIs for (row - ref) in routing accuracy and in
                      bottom-10% D
 Outputs: results/eval_long.csv, results/eval_summary.csv, results/eval_checks.txt
+
+With --decisions, instead: only the routers listed in results/eval_representations.csv (Table 2)
+are re-scored with the same rule, and nothing above is rewritten. Writes
+  data/router_decisions_test.parquet   per-prompt decision (chose_v2) per router x setting x seed
+  results/diagnostics/router_decisions.csv / router_decisions.md   counts by D cell, averaged over
+                                       the 3 settings x 5 seeds, plus always-v1/v2 and oracle
 """
 
 from __future__ import annotations
@@ -236,10 +242,124 @@ def sanity_checks(long: pd.DataFrame, tau: pd.DataFrame, truth: pd.DataFrame, re
     return "\n".join(out) + "\n"
 
 
+CELLS = ["both_right", "both_wrong", "v2_only_chose_v2", "v2_only_chose_v1",
+         "v1_only_chose_v1", "v1_only_chose_v2"]
+
+
+def cell_counts(chose_v2: np.ndarray, y1: np.ndarray, y2: np.ndarray) -> dict:
+    """Test-prompt counts by D cell and the router's choice."""
+    D = y2 - y1
+    tie = D == 0
+    return dict(both_right=int((tie & (y1 == 1)).sum()), both_wrong=int((tie & (y1 == 0)).sum()),
+                v2_only_chose_v2=int(((D > 0) & chose_v2).sum()),
+                v2_only_chose_v1=int(((D > 0) & ~chose_v2).sum()),
+                v1_only_chose_v1=int(((D < 0) & ~chose_v2).sum()),
+                v1_only_chose_v2=int(((D < 0) & chose_v2).sum()))
+
+
+def decisions(tau_path: Path, paired_path: Path, results: Path, table: Path, out_parquet: Path) -> None:
+    truth = cio.load_paired_test(paired_path)
+    ids = truth["prompt_id"].to_numpy()
+    N = len(ids)
+    y1, y2 = truth["y_v1"].to_numpy(float), truth["y_v2"].to_numpy(float)
+    t2 = pd.read_csv(table)
+    configs = t2[["learner", *CFG]].drop_duplicates()
+    tau = pd.read_parquet(tau_path)
+    tau["prompt_id"] = tau["prompt_id"].astype(str)
+    tau = tau.merge(configs, on=CFG, how="inner")
+
+    rows, dec = [], []
+    for (learner, setting, seed), g in tau.groupby(["learner", "setting", "seed"], sort=True):
+        h = g.set_index("prompt_id").reindex(ids)
+        if h["tau_hat"].isna().any():
+            raise ValueError(f"tau_hat does not cover all test prompts for {learner}/{setting}/{seed}")
+        t = h["tau_hat"].to_numpy(float)
+        chose_v2 = t >= 0                                   # same rule as route_correct
+        acc = route_correct(t, y1, y2).mean()
+        rows.append(dict(learner=learner, setting=setting, seed=int(seed), acc=acc,
+                         share_routed_v2=chose_v2.mean(), **cell_counts(chose_v2, y1, y2)))
+        dec.append(pd.DataFrame(dict(prompt_id=ids, learner=learner, setting=setting, seed=int(seed),
+                                     **dict(zip(CFG, g[CFG].iloc[0])), tau_hat=t, chose_v2=chose_v2)))
+    runs = pd.DataFrame(rows)
+    n_runs = runs.groupby("learner").size()
+    if (n_runs != 15).any():
+        raise ValueError(f"expected 3 settings x 5 seeds per router: {n_runs.to_dict()}")
+
+    # reproduce Table 2 accuracy before reporting anything
+    chk = runs.groupby(["setting", "learner"]).acc.mean().rename("acc_rerun").reset_index()
+    chk = chk.merge(t2[["setting", "learner", "acc_mean"]], on=["setting", "learner"], validate="one_to_one")
+    worst = (chk.acc_rerun - chk.acc_mean).abs().max()
+    if worst > 1e-12:
+        raise ValueError(f"re-scored accuracy differs from {table.name} by {worst}")
+
+    out_parquet.parent.mkdir(exist_ok=True)
+    pd.concat(dec, ignore_index=True).to_parquet(out_parquet, index=False)
+
+    def finish(df: pd.DataFrame) -> pd.DataFrame:
+        df["v2_only"] = df.v2_only_chose_v2 + df.v2_only_chose_v1
+        df["v1_only"] = df.v1_only_chose_v1 + df.v1_only_chose_v2
+        df["discordant"] = df.v2_only + df.v1_only
+        df["discordant_routed_correctly"] = df.v2_only_chose_v2 + df.v1_only_chose_v1
+        df["share_discordant_correct"] = df.discordant_routed_correctly / df.discordant
+        df["acc_check"] = (df.both_right + df.discordant_routed_correctly) / N
+        return df
+
+    order = list(dict.fromkeys(t2.learner))
+    avg = runs.groupby("learner")[["acc", "share_routed_v2", *CELLS]].mean().loc[order].reset_index()
+    avg.insert(1, "n_runs", 15)
+    ref = []
+    for name, chose in [("always-v1", np.zeros(N, bool)), ("always-v2", np.ones(N, bool)),
+                        ("oracle", (y2 - y1) > 0)]:
+        c = np.where(chose, y2, y1)
+        ref.append(dict(learner=name, n_runs=1, acc=np.maximum(y1, y2).mean() if name == "oracle" else c.mean(),
+                        share_routed_v2=chose.mean(), **cell_counts(chose, y1, y2)))
+    out = finish(pd.concat([avg, pd.DataFrame(ref)], ignore_index=True))
+    assert np.allclose(out.acc, out.acc_check), "cell counts do not add up to routing accuracy"
+    out = out.drop(columns="acc_check")
+    out.insert(2, "n_test", N)
+    diag = results / "diagnostics"
+    diag.mkdir(exist_ok=True)
+    out.to_csv(diag / "router_decisions.csv", index=False)
+    runs.to_csv(diag / "router_decisions_by_run.csv", index=False)
+
+    r0 = out.iloc[0]
+    lines = [
+        "# Test-set routing decisions for the Table 2 routers",
+        "",
+        f"Re-scored from `data/tau_hat.parquet` with `python src/evaluate.py --decisions`: route to v2 when "
+        f"tau_hat >= 0 (the rule in `evaluate.py`). Test prompts: {N}. Router rows are means over 3 masking "
+        "settings x 5 seeds (15 runs). Accuracies match `results/eval_representations.csv` exactly. "
+        f"Per-prompt decisions are in `{out_parquet.relative_to(cio.ROOT)}` (git-ignored).",
+        "",
+        f"D cells on test (identical for all rows): both right {int(r0.both_right)}, both wrong "
+        f"{int(r0.both_wrong)}, v2-only right {int(r0.v2_only)}, v1-only right {int(r0.v1_only)} "
+        f"(discordant {int(r0.discordant)}, {r0.discordant / N:.1%} of test).",
+        "",
+        "| router | acc | routed v2 | v2-only: chose v2 | v2-only: chose v1 | v1-only: chose v1 | "
+        "v1-only: chose v2 | discordant routed correctly |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for _, r in out.iterrows():
+        lines.append(f"| {r.learner} | {r.acc:.4f} | {r.share_routed_v2:.1%} | {r.v2_only_chose_v2:.1f} | "
+                     f"{r.v2_only_chose_v1:.1f} | {r.v1_only_chose_v1:.1f} | {r.v1_only_chose_v2:.1f} | "
+                     f"{r.share_discordant_correct:.1%} |")
+    lines += ["", "Counts are averages over 15 runs, so they can be fractional. `router_decisions_by_run.csv` "
+              "has each run.", ""]
+    (diag / "router_decisions.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tau", type=Path, default=cio.DATA / "tau_hat.parquet")
     ap.add_argument("--paired", type=Path, default=cio.DATA / "prompts_full.parquet")
     ap.add_argument("--results", type=Path, default=cio.RESULTS)
+    ap.add_argument("--decisions", action="store_true",
+                    help="only re-score the Table 2 routers and save per-prompt decisions (see docstring)")
+    ap.add_argument("--table", type=Path, default=cio.RESULTS / "eval_representations.csv")
+    ap.add_argument("--decisions-out", type=Path, default=cio.DATA / "router_decisions_test.parquet")
     a = ap.parse_args()
-    main(a.tau, a.paired, a.results)
+    if a.decisions:
+        decisions(a.tau, a.paired, a.results, a.table, a.decisions_out)
+    else:
+        main(a.tau, a.paired, a.results)
